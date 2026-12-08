@@ -5,7 +5,8 @@
   "description": "Telegram alert for every new post on a public Facebook profile",
   "main": "src/monitor.js",
   "scripts": {
-    "check": "node src/monitor.js"
+    "check": "node src/monitor.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=20"

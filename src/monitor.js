@@ -106,8 +106,13 @@ async function main() {
     return older >= 2;
   };
 
-  const res = await fetchPosts({ profileUrl: cfg.profileUrl, channel: cfg.channel, enough, maxScrolls: cfg.maxScrolls });
-  log(`read ${res.posts.length} posts in ${(res.ms / 1000).toFixed(1)}s, ${res.scrolls} scrolls${res.reason ? `, problem=${res.reason}` : ''}`);
+  // A single hiccup (slow load, temporary block) must not count as an outage: try twice.
+  let res;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    res = await fetchPosts({ profileUrl: cfg.profileUrl, channel: cfg.channel, enough, maxScrolls: cfg.maxScrolls });
+    log(`attempt ${attempt}: read ${res.posts.length} posts in ${(res.ms / 1000).toFixed(1)}s, ${res.scrolls} scrolls${res.reason ? `, problem=${res.reason}` : ''}`);
+    if (res.posts.length) break;
+  }
 
   // ----- page could not be read -----
   if (!res.posts.length) {
@@ -223,8 +228,12 @@ async function main() {
   log(`new=${sent} edits=${edits}`);
 }
 
-main().catch((e) => {
-  // Never print secrets: messages from our code do not contain the token or the profile.
-  log(`FAILED: ${e.message}`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((e) => {
+    // Never print secrets: messages from our code do not contain the token or the profile.
+    log(`FAILED: ${e.message}`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { postMessage, duration, esc };
