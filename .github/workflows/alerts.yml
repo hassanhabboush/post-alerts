@@ -1,5 +1,9 @@
 name: Post alerts
 
+# The always-on runner: newest post every 5 minutes + outage alerts.
+# The PC runner (pc/install.ps1) does full timeline checks every 2 minutes.
+# Both share state/state.json through the GitHub API with compare-and-swap writes.
+
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -10,11 +14,11 @@ on:
         type: boolean
         default: false
 
-# Least privilege: the job may only push the state file to this repo.
+# Least privilege: the job may only write files of this repo (the state file).
 permissions:
   contents: write
 
-# Never two checks at the same time: no duplicate alerts, no state conflicts.
+# Never two GitHub checks at the same time.
 concurrency:
   group: post-alerts
   cancel-in-progress: false
@@ -22,10 +26,12 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 6
     steps:
       # Actions are pinned to full commit SHAs (GitHub security hardening guide).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -37,25 +43,15 @@ jobs:
 
       - name: Check for new posts
         env:
+          RUNNER: github
+          ALERTS: "1"
+          FULL_VIEW: "0"
+          BROWSER_CHANNEL: chrome
+          STATE_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PROFILE_URL: ${{ secrets.PROFILE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          BROWSER_CHANNEL: chrome
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
-          STATE_FILE: ${{ inputs.dry_run && '/tmp/state.json' || '' }}
+          STATE_FILE: /tmp/state.json
         run: node src/monitor.js
-
-      - name: Save state
-        if: ${{ always() && !inputs.dry_run }}
-        run: |
-          [ -f state/state.json ] || exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/state.json
-          git diff --cached --quiet && exit 0
-          git commit -q -m "Update state"
-          for i in 1 2 3; do
-            git pull -q --rebase && git push -q && exit 0
-            sleep 5
-          done
-          exit 1

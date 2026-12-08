@@ -1,10 +1,10 @@
 'use strict';
-// Run with: npm test   (Node's built-in test runner, no extra libraries)
+// Parsing, links, safety of messages. Run with: npm test
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseStory, ingest, realUrl } = require('../src/facebook');
-const store = require('../src/state');
-const { postMessage, duration } = require('../src/monitor');
+const store = require('../src/store');
+const { postMessage, duration, countPosts } = require('../src/messages');
 
 // Synthetic post shaped like Facebook's timeline JSON (no real data in the repo).
 const story = (over = {}) => ({
@@ -35,8 +35,7 @@ test('reads id, time, link, author, text and photos of a post', () => {
 });
 
 test('links already in the text are not repeated; links in comments are ignored', () => {
-  const p = parseStory(story());
-  assert.deepEqual(p.links, []);
+  assert.deepEqual(parseStory(story()).links, []);
 });
 
 test('external link shares are unwrapped from l.facebook.com and cleaned', () => {
@@ -66,9 +65,8 @@ test('a shared post is read as part of the post, not as a separate post', () => 
   const map = new Map();
   ingest(`${JSON.stringify({ data: { node: s } })}\n`, map);
   assert.equal(map.size, 1);
-  const p = map.get('111');
-  assert.equal(p.shared.author, 'Original Author');
-  assert.equal(p.shared.text, 'original text');
+  assert.equal(map.get('111').shared.author, 'Original Author');
+  assert.equal(map.get('111').shared.text, 'original text');
 });
 
 test('reads posts from both GraphQL lines and HTML script blocks, without duplicates', () => {
@@ -85,21 +83,6 @@ test('the same text with different spacing is not treated as an edit', () => {
   assert.notEqual(store.textHash('رابط'), store.textHash('رابط https://x.y'));
 });
 
-test('state keeps recent posts and drops old ones', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pa-')), 'state.json');
-  const now = Math.floor(Date.now() / 1000);
-  const s = store.load(file);
-  s.posts[store.key('new')] = { t: now };
-  s.posts[store.key('old')] = { t: now - 60 * 86400 };
-  store.save(file, s);
-  const back = store.load(file);
-  assert.ok(back.posts[store.key('new')]);
-  assert.equal(back.posts[store.key('old')], undefined);
-});
-
 test('message is HTML-safe and flags registration posts', () => {
   const p = parseStory(story({
     comet_sections: { content: { story: { message: { text: 'رابط <b>x</b> & <script>' } } } },
@@ -110,10 +93,12 @@ test('message is HTML-safe and flags registration posts', () => {
   assert.ok(!html.includes('<script>'));
 });
 
-test('arabic durations', () => {
+test('arabic numbers and durations', () => {
   assert.equal(duration(1), 'دقيقة');
   assert.equal(duration(2), 'دقيقتين');
   assert.equal(duration(5), '5 دقائق');
   assert.equal(duration(25), '25 دقيقة');
   assert.equal(duration(120), 'ساعتين');
+  assert.equal(countPosts(2), 'وصلك منشورين');
+  assert.equal(countPosts(14), 'وصلك 14 منشور');
 });

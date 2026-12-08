@@ -3,7 +3,21 @@
 // No Facebook account is used. Posts are read from the JSON that Facebook sends to the page
 // (not from the visual layout), which is far more stable than scraping HTML classes.
 
+const fs = require('fs');
+const path = require('path');
 const { chromium } = require('playwright-core');
+
+// Browser identity for the light check: the current stable Chrome, derived from the Chromium
+// build bundled with the installed Playwright release (stable = that build's major - 1).
+const CHROME_MAJOR = (() => {
+  try {
+    const dir = path.dirname(require.resolve('playwright-core/package.json'));
+    const b = JSON.parse(fs.readFileSync(path.join(dir, 'browsers.json'), 'utf8')).browsers.find((x) => x.name === 'chromium');
+    return Math.max(120, parseInt(b.browserVersion, 10) - 1);
+  } catch (_) {
+    return 158;
+  }
+})();
 
 const SKIP_KEYS = new Set(['feedback', 'attached_story']); // comments live under "feedback"
 const FB_HOST = /(^|\.)(facebook\.com|fb\.com|fb\.me|fbcdn\.net|fbsbx\.com|instagram\.com|cdninstagram\.com|messenger\.com|whatsapp\.com|meta\.com)$/i;
@@ -137,7 +151,45 @@ function ingest(text, into) {
   }
 }
 
-// ---------- Browser ----------
+// ---------- Light check: one HTTP request, no browser (~190 KB) ----------
+
+/** Newest post(s) that Facebook embeds in the profile page itself. */
+async function fetchNewest(profileUrl, { timeoutMs = 30000 } = {}) {
+  const started = Date.now();
+  const platform = process.platform === 'win32' ? '"Windows"' : '"Linux"';
+  const os = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : 'X11; Linux x86_64';
+  let res;
+  let html;
+  try {
+    res = await fetch(profileUrl, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        'User-Agent': `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1',
+        'Upgrade-Insecure-Requests': '1',
+        'sec-ch-ua': `"Chromium";v="${CHROME_MAJOR}", "Google Chrome";v="${CHROME_MAJOR}", "Not A(Brand";v="24"`,
+        'sec-ch-ua-mobile': '?0',
+        'sec-ch-ua-platform': platform,
+      },
+    });
+    html = await res.text();
+  } catch (e) {
+    return { posts: [], reason: 'network', ms: Date.now() - started };
+  }
+  const posts = new Map();
+  ingest(html, posts);
+  let reason = null;
+  if (!posts.size) reason = /\/login|checkpoint/i.test(res.url) ? 'login_wall' : res.status !== 200 ? `http_${res.status}` : 'no_posts';
+  return { posts: [...posts.values()], reason, ms: Date.now() - started };
+}
+
+// ---------- Full view: real browser, scrolls the timeline ----------
 
 async function dismissDialogs(page) {
   const selectors = [
@@ -158,34 +210,46 @@ async function dismissDialogs(page) {
  * @param {object} opts
  * @param {string} opts.profileUrl
  * @param {string} opts.channel       'chrome' on GitHub, 'msedge' on Windows
- * @param {(posts: Map) => boolean} opts.enough  return true once enough history is loaded
+ * @param {(posts: Map) => boolean} opts.enough  true once enough history is loaded
+ * @param {string} [opts.profileDir]  persistent browser profile: caches Facebook's scripts between runs (less data)
  * @param {number} opts.maxScrolls
  * @param {number} opts.timeBudgetMs
+ * @returns {{posts: object[], reached: boolean, scrolls: number, reason: string|null, ms: number}}
  */
-async function fetchPosts({ profileUrl, channel, enough, maxScrolls = 25, timeBudgetMs = 120000 }) {
+async function fetchTimeline({ profileUrl, channel, enough, profileDir = null, maxScrolls = 25, timeBudgetMs = 150000 }) {
   const started = Date.now();
-  const browser = await chromium.launch({
+  const os = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : 'X11; Linux x86_64';
+  const launch = {
     channel,
     headless: true,
     args: ['--disable-blink-features=AutomationControlled', '--lang=en-US'],
-  });
+  };
+  const ctxOpts = {
+    locale: 'en-US',
+    viewport: { width: 1280, height: 2000 },
+    // Present as regular Chrome (the default headless identity says "HeadlessChrome").
+    userAgent: `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`,
+  };
   const posts = new Map();
   let scrolls = 0;
   let reason = null;
+  let reached = false;
+  let browser = null;
+  let context = null;
   try {
-    const major = String(browser.version()).split('.')[0];
-    const platform = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : 'X11; Linux x86_64';
-    const context = await browser.newContext({
-      userAgent: `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
-      locale: 'en-US',
-      viewport: { width: 1280, height: 2000 },
-    });
+    if (profileDir) {
+      fs.mkdirSync(profileDir, { recursive: true });
+      context = await chromium.launchPersistentContext(profileDir, { ...launch, ...ctxOpts });
+    } else {
+      browser = await chromium.launch(launch);
+      context = await browser.newContext(ctxOpts);
+    }
     // Images, video and fonts are not needed to read posts: skip them to save time and data.
     await context.route('**/*', (route) => {
       const t = route.request().resourceType();
       return t === 'image' || t === 'media' || t === 'font' ? route.abort() : route.continue();
     });
-    const page = await context.newPage();
+    const page = context.pages()[0] || await context.newPage();
 
     const pending = [];
     page.on('response', (res) => {
@@ -202,7 +266,7 @@ async function fetchPosts({ profileUrl, channel, enough, maxScrolls = 25, timeBu
 
     let idle = 0;
     while (scrolls < maxScrolls && Date.now() - started < timeBudgetMs) {
-      if (posts.size > 0 && enough(posts)) break;
+      if (posts.size > 0 && enough(posts)) { reached = true; break; }
       const before = posts.size;
       scrolls++;
       await page.mouse.wheel(0, 3500).catch(() => {});
@@ -217,6 +281,7 @@ async function fetchPosts({ profileUrl, channel, enough, maxScrolls = 25, timeBu
       }
     }
 
+    if (!reached && posts.size > 0 && enough(posts)) reached = true;
     if (posts.size === 0) {
       const u = page.url();
       const loginWall = /\/login|checkpoint/i.test(u) ||
@@ -226,9 +291,10 @@ async function fetchPosts({ profileUrl, channel, enough, maxScrolls = 25, timeBu
   } catch (e) {
     reason = /timeout/i.test(e.message) ? 'timeout' : 'browser_error';
   } finally {
-    await browser.close().catch(() => {});
+    if (context) await context.close().catch(() => {});
+    if (browser) await browser.close().catch(() => {});
   }
-  return { posts: [...posts.values()], scrolls, reason, ms: Date.now() - started };
+  return { posts: [...posts.values()], reached, scrolls, reason, ms: Date.now() - started };
 }
 
-module.exports = { fetchPosts, parseStory, ingest, realUrl };
+module.exports = { fetchNewest, fetchTimeline, parseStory, ingest, realUrl, CHROME_MAJOR };
