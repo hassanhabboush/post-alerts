@@ -9,9 +9,12 @@ const URL_ = process.env.PROFILE_URL;
 const channel = process.env.BROWSER_CHANNEL || 'chrome';
 fs.mkdirSync('probe-out', { recursive: true });
 
-async function variant(name, ctxOpts, url, how) {
-  const browser = await chromium.launch({ channel, headless: true, args: ['--disable-blink-features=AutomationControlled'] });
-  const out = { name, posts: 0, gql: 0, gqlErrors: 0, statuses: {}, finalUrl: '', title: '', dialogs: 0, articles: 0, loginInputs: 0 };
+async function variant(name, ctxOpts, url, how, proxy) {
+  const browser = await chromium.launch({
+    channel, headless: true, args: ['--disable-blink-features=AutomationControlled'],
+    ...(proxy ? { proxy: { server: proxy } } : {}),
+  });
+  const out = { name, posts: 0, gql: 0, gqlErrors: 0, firstError: null, statuses: {}, finalUrl: '', title: '', dialogs: 0, articles: 0, loginInputs: 0 };
   try {
     const ctx = await browser.newContext(ctxOpts);
     const page = await ctx.newPage();
@@ -23,7 +26,15 @@ async function variant(name, ctxOpts, url, how) {
       if (u.includes('/api/graphql') || t === 'document') {
         if (u.includes('/api/graphql')) { out.gql++; out.statuses[res.status()] = (out.statuses[res.status()] || 0) + 1; }
         pending.push(res.text().then((txt) => {
-          if (u.includes('/api/graphql') && /"errors"\s*:/.test(txt.slice(0, 3000))) out.gqlErrors++;
+          if (u.includes('/api/graphql') && /"errors"\s*:/.test(txt.slice(0, 3000))) {
+            out.gqlErrors++;
+            if (!out.firstError) {
+              const m = txt.match(/"errors"\s*:\s*\[\s*\{[^]*?"message"\s*:\s*"([^"]{0,160})"[^]*?(?:"code"\s*:\s*(\d+))?/);
+              const s = txt.match(/"severity"\s*:\s*"(\w+)"/);
+              const c = txt.match(/"code"\s*:\s*(\d+)/);
+              out.firstError = `${m ? m[1] : txt.slice(0, 160)} | code=${c ? c[1] : '-'} | severity=${s ? s[1] : '-'}`;
+            }
+          }
           ingest(txt, posts);
         }).catch(() => {}));
       }
@@ -63,9 +74,10 @@ const scroll = (n, wait) => async (page) => {
   const ver = (await (await chromium.launch({ channel, headless: true })).version());
   const ua = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver.split('.')[0]}.0.0.0 Safari/537.36`;
   const desk = { userAgent: ua, locale: 'en-US', viewport: { width: 1280, height: 2000 } };
-  await variant('A_desktop', desk, URL_, scroll(6, 3000));
-  await variant('B_desktop_slow_ar', { ...desk, locale: 'ar', timezoneId: 'Asia/Gaza' }, URL_, scroll(8, 5000));
-  await variant('C_mobile_m', { ...devices['iPhone 13'] }, URL_.replace('www.', 'm.'), scroll(6, 3000));
-  await variant('D_desktop_posts_tab', desk, `${URL_.replace(/\/$/, '')}/posts`, scroll(6, 3000));
+  await variant('A_direct', desk, URL_, scroll(5, 3000));
+  if (process.env.WARP_PROXY) {
+    await variant('E_warp', desk, URL_, scroll(6, 3000), process.env.WARP_PROXY);
+    await variant('F_warp_slow', desk, URL_, scroll(8, 4500), process.env.WARP_PROXY);
+  }
   process.exit(0);
 })();
