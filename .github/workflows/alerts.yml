@@ -1,0 +1,56 @@
+name: Post alerts
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test only: read the profile, send nothing, save nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# Never two checks at the same time: no duplicate alerts, no state conflicts.
+concurrency:
+  group: post-alerts
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Check for new posts
+        env:
+          PROFILE_URL: ${{ secrets.PROFILE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BROWSER_CHANNEL: chrome
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          STATE_FILE: ${{ inputs.dry_run && '/tmp/state.json' || '' }}
+        run: node src/monitor.js
+
+      - name: Save state
+        if: ${{ always() && !inputs.dry_run }}
+        run: |
+          [ -f state/state.json ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/state.json
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Update state"
+          for i in 1 2 3; do
+            git pull -q --rebase && git push -q && exit 0
+            sleep 5
+          done
+          exit 1

@@ -1,0 +1,86 @@
+'use strict';
+// Sends messages through the official Telegram Bot API (api.telegram.org).
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class TelegramError extends Error {
+  constructor(method, status, description) {
+    super(`Telegram ${method}: ${status} ${description || ''}`.trim());
+    this.status = status;
+    // 4xx other than 429 means the request itself is bad: retrying will not help.
+    this.permanent = status >= 400 && status < 500 && status !== 429;
+  }
+}
+
+function createTelegram({ token, chatIds, dryRun = false }) {
+  if (dryRun && !chatIds.length) chatIds = ['dry-run'];
+  async function call(method, body, attempts = 4) {
+    if (dryRun) {
+      // GitHub logs of a public repo are public: print only sizes there, full text locally.
+      const content = body.text || body.photo || JSON.stringify(body.media || '');
+      console.log(process.env.CI
+        ? `[dry-run] ${method} (${content.length} chars)`
+        : `\n[dry-run] ${method}\n${content.slice(0, 4000)}`);
+      return { message_id: 0 };
+    }
+    for (let attempt = 1; ; attempt++) {
+      let res;
+      let data;
+      try {
+        res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(25000),
+        });
+        data = await res.json();
+      } catch (e) {
+        if (attempt >= attempts) throw new TelegramError(method, 0, 'network error');
+        await sleep(2000 * attempt);
+        continue;
+      }
+      if (data.ok) return data.result;
+      if (attempt < attempts && (res.status === 429 || res.status >= 500)) {
+        const wait = (data.parameters && data.parameters.retry_after) || 2 * attempt;
+        await sleep(wait * 1000);
+        continue;
+      }
+      throw new TelegramError(method, res.status, data.description);
+    }
+  }
+
+  /** Send an HTML message to every chat. Falls back to plain text if Telegram rejects the HTML. */
+  async function send(html, { silent = false, photos = [] } = {}) {
+    for (const chat_id of chatIds) {
+      let msg;
+      const base = { chat_id, disable_notification: silent, link_preview_options: { is_disabled: true } };
+      try {
+        msg = await call('sendMessage', { ...base, text: html, parse_mode: 'HTML' });
+      } catch (e) {
+        if (!e.permanent) throw e;
+        const plain = html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        msg = await call('sendMessage', { ...base, text: plain.slice(0, 4000) });
+      }
+      if (photos.length) await sendPhotos(chat_id, photos, msg && msg.message_id);
+    }
+  }
+
+  async function sendPhotos(chat_id, photos, replyTo) {
+    const reply = replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {};
+    try {
+      if (photos.length === 1) {
+        await call('sendPhoto', { chat_id, photo: photos[0], disable_notification: true, ...reply }, 2);
+      } else {
+        const media = photos.slice(0, 10).map((p) => ({ type: 'photo', media: p }));
+        await call('sendMediaGroup', { chat_id, media, disable_notification: true, ...reply }, 2);
+      }
+    } catch (e) {
+      // Photos are a bonus: the text and the post link were already delivered.
+      console.log(`photos not delivered (${e.status || 'error'})`);
+    }
+  }
+
+  return { call, send };
+}
+
+module.exports = { createTelegram, TelegramError };

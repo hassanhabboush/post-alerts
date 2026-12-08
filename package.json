@@ -1,0 +1,16 @@
+{
+  "name": "post-alerts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram alert for every new post on a public Facebook profile",
+  "main": "src/monitor.js",
+  "scripts": {
+    "check": "node src/monitor.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  }
+}
