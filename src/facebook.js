@@ -216,7 +216,7 @@ async function dismissDialogs(page) {
  * @param {number} opts.timeBudgetMs
  * @returns {{posts: object[], reached: boolean, scrolls: number, reason: string|null, ms: number}}
  */
-async function fetchTimeline({ profileUrl, channel, enough, profileDir = null, maxScrolls = 25, timeBudgetMs = 150000 }) {
+async function fetchTimeline({ profileUrl, channel, enough, profileDir = null, maxScrolls = 25, timeBudgetMs = 210000 }) {
   const started = Date.now();
   const os = process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : 'X11; Linux x86_64';
   const launch = {
@@ -236,6 +236,7 @@ async function fetchTimeline({ profileUrl, channel, enough, profileDir = null, m
   let reached = false;
   let browser = null;
   let context = null;
+  const stats = { gql: 0, limited: 0 }; // timeline requests / refused by Facebook's rate limit
   try {
     if (profileDir) {
       fs.mkdirSync(profileDir, { recursive: true });
@@ -254,12 +255,19 @@ async function fetchTimeline({ profileUrl, channel, enough, profileDir = null, m
     const pending = [];
     page.on('response', (res) => {
       const type = res.request().resourceType();
-      if (type !== 'document' && !res.url().includes('/api/graphql')) return;
-      pending.push(res.text().then((t) => ingest(t, posts)).catch(() => {}));
+      const isGql = res.url().includes('/api/graphql');
+      if (type !== 'document' && !isGql) return;
+      pending.push(res.text().then((t) => {
+        if (isGql) {
+          stats.gql++;
+          if (/"code"\s*:\s*1675004|Rate limit exceeded/.test(t.slice(0, 4000))) stats.limited++;
+        }
+        ingest(t, posts);
+      }).catch(() => {}));
     });
     const settle = async () => { while (pending.length) await Promise.all(pending.splice(0)); };
 
-    await page.goto(profileUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.goto(profileUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForTimeout(3500);
     await dismissDialogs(page);
     await settle();
@@ -282,6 +290,7 @@ async function fetchTimeline({ profileUrl, channel, enough, profileDir = null, m
     }
 
     if (!reached && posts.size > 0 && enough(posts)) reached = true;
+    if (!reached && stats.gql > 0 && stats.limited === stats.gql) reason = 'rate_limited';
     if (posts.size === 0) {
       const u = page.url();
       const loginWall = /\/login|checkpoint/i.test(u) ||
@@ -294,7 +303,7 @@ async function fetchTimeline({ profileUrl, channel, enough, profileDir = null, m
     if (context) await context.close().catch(() => {});
     if (browser) await browser.close().catch(() => {});
   }
-  return { posts: [...posts.values()], reached, scrolls, reason, ms: Date.now() - started };
+  return { posts: [...posts.values()], reached, scrolls, reason, ms: Date.now() - started, ...stats };
 }
 
 module.exports = { fetchNewest, fetchTimeline, parseStory, ingest, realUrl, CHROME_MAJOR };

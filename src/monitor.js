@@ -99,7 +99,7 @@ async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
       return older >= 2; // two, because a pinned old post can sit at the top
     };
     full = await fb.fetchTimeline({ profileUrl: cfg.profileUrl, enough });
-    log(`full: ${full.posts.length} post(s) in ${(full.ms / 1000).toFixed(1)}s, ${full.scrolls} scrolls, reached=${full.reached}${full.reason ? `, problem=${full.reason}` : ''}`);
+    log(`full: ${full.posts.length} post(s) in ${(full.ms / 1000).toFixed(1)}s, ${full.scrolls} scrolls, reached=${full.reached}, timeline requests=${full.gql || 0} refused=${full.limited || 0}${full.reason ? `, problem=${full.reason}` : ''}`);
     for (const p of full.posts) byId.set(p.id, p);
     if (cfg.fullView && full.posts.length) local.set('lastFullAt', t0);
     result.full = true;
