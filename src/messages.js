@@ -147,10 +147,11 @@ const reminder = (n, max) => `⏰ <b>رابط التسجيل لسا مفتوح!<
 const alarmStopped = () => '✅ تمام، وقفت الاتصالات والتذكير.';
 const alarmTimeout = (url, minutes) => `⏹ وقفت الاتصالات بعد ${duration(minutes)}. إذا لسا ما سجلت، الرابط:\n${esc(url)}`;
 const formClosed = () => '🔒 الفورم انسكّر ووقف يستقبل تسجيلات، فوقفت الاتصالات.';
+const callsNotAuthorized = () => '📵 الاتصالات ما بترن لأنه CallMeBot مش مفعّل لحسابك. افتح https://api2.callmebot.com/txt/auth.php ووافق، أو ابعت /start لـ @CallMeBot_txtbot، وخلي إعدادات تيليجرام ← الخصوصية ← المكالمات: الكل.';
 const googleLogin = () => '⚠️ ما قدرت أقرأ الفورم لأنه جلسة جوجل على الجهاز انتهت. شغّل pc\\google-login.ps1 وسجل دخول من جديد. لحد ما تعمل هيك، بطاقة البيانات بتضل توصلك.';
 
 module.exports = {
   esc, trunc, fmtTime, duration, countPosts, gazaClock, nowSec,
   postMessage, welcome, downAlert, recovered, gapWarning, dailyReport,
-  formCard, prefillMessage, reminder, alarmStopped, alarmTimeout, formClosed, googleLogin,
+  formCard, prefillMessage, reminder, alarmStopped, alarmTimeout, formClosed, googleLogin, callsNotAuthorized,
 };

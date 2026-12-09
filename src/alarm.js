@@ -199,11 +199,15 @@ async function maybeCall({ cfg, db, tg, now, api, log }) {
   });
   if (!due) return { called: false, state };
   log(`alarm: call ${due.n}/${MAX_CALLS}`);
-  await Promise.all([
+  const [results] = await Promise.all([
     api.placeCalls({ users: cfg.callUsers, text: CALL_TEXT, log }),
     // The card itself was the first notification.
     due.n > 1 ? tg.send(msg.reminder(due.n, MAX_CALLS), { buttons: [ackRow(due.fk)] }).catch((e) => log(`reminder not sent: ${e.message}`)) : null,
   ]);
+  // Tell the family once per link if the calls cannot ring (CallMeBot not authorized).
+  if (due.n === 1 && (results || []).some((r) => r.unauthorized)) {
+    await tg.send(msg.callsNotAuthorized()).catch(() => {});
+  }
   return { called: true, state };
 }
 

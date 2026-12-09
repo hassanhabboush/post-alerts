@@ -111,7 +111,7 @@ function setup() {
   return new store.FileStore(file);
 }
 
-function runner(name, { db, timeline, full = true, form = null }) {
+function runner(name, { db, timeline, full = true, form = null, authorized = true }) {
   const sent = [];
   const calls = [];
   const inbox = [];
@@ -131,7 +131,10 @@ function runner(name, { db, timeline, full = true, form = null }) {
     fetchTimeline: async () => ({ posts: full ? timeline() : timeline().slice(-1), reached: true, scrolls: 1, reason: null, ms: 1 }),
   };
   const api = {
-    placeCalls: async ({ users }) => { calls.push({ at: clock.t, users }); },
+    placeCalls: async ({ users }) => {
+      calls.push({ at: clock.t, users });
+      return users.map(() => ({ ok: authorized, unauthorized: !authorized }));
+    },
     dispatch: async () => true,
     resolveForm: async () => ({ id: 'X', base: 'https://docs.google.com/forms/d/e/X', viewUrl: 'https://docs.google.com/forms/d/e/X/viewform' }),
     readForm: async () => form(),
@@ -260,4 +263,22 @@ test('PC: a closed form stops the calls; a missing Google sign-in warns once', a
   const n = pc.calls.length;
   at(20); await pc.run();
   assert.equal(pc.calls.length, n, 'no calls after the form closed');
+});
+
+test('calls that cannot ring (CallMeBot not authorized) are reported once per link', async () => {
+  const db = setup();
+  const tl = [post(1, -60)];
+  const pc = runner('pc', { db, timeline: () => tl, authorized: false });
+  await pc.run();
+  at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
+  for (const m of [7, 9, 11]) { at(m); await pc.tick(); }
+  assert.equal(pc.calls.length, 4, 'it keeps trying: authorizing later makes the next call ring');
+  assert.equal(pc.sent.filter((m) => /CallMeBot مش مفعّل/.test(m.text)).length, 1);
+});
+
+test('CallMeBot replies are read as text, not as their scripts', () => {
+  const { visibleText } = require('../src/callmebot');
+  const page = '<html><script>gtag("config"); var error = null;</script><p>Checking Authorization for @x... Authorization for user @x is not received. Warning! User not authorized.</p></html>';
+  assert.equal(visibleText(page), 'Checking Authorization for @x... Authorization for user @x is not received. Warning! User not authorized.');
+  assert.equal(visibleText('<script>if (error) {}</script><p>Call queued</p>'), 'Call queued');
 });
