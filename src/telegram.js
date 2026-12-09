@@ -49,11 +49,19 @@ function createTelegram({ token, chatIds, dryRun = false }) {
     }
   }
 
-  /** Send an HTML message to every chat. Falls back to plain text if Telegram rejects the HTML. */
-  async function send(html, { silent = false, photos = [] } = {}) {
+  /**
+   * Send an HTML message to every chat. Falls back to plain text if Telegram rejects the HTML.
+   * buttons: rows of { text, url } or { text, callback_data }.
+   */
+  async function send(html, { silent = false, photos = [], buttons = null } = {}) {
     for (const chat_id of chatIds) {
       let msg;
-      const base = { chat_id, disable_notification: silent, link_preview_options: { is_disabled: true } };
+      const base = {
+        chat_id,
+        disable_notification: silent,
+        link_preview_options: { is_disabled: true },
+        ...(buttons ? { reply_markup: { inline_keyboard: buttons } } : {}),
+      };
       try {
         msg = await call('sendMessage', { ...base, text: html, parse_mode: 'HTML' });
       } catch (e) {
@@ -80,7 +88,31 @@ function createTelegram({ token, chatIds, dryRun = false }) {
     }
   }
 
-  return { call, send };
+  /**
+   * Button presses and messages sent to the bot by the family (other chats are ignored).
+   * Short polling only, so several runners can read at the same time.
+   */
+  async function readUpdates() {
+    if (dryRun) return [];
+    const updates = await call('getUpdates', { timeout: 0, allowed_updates: ['callback_query', 'message'] }, 2);
+    if (updates.length) {
+      // Confirm them so they are not read again.
+      await call('getUpdates', { offset: updates[updates.length - 1].update_id + 1, timeout: 0, limit: 1 }, 2).catch(() => {});
+    }
+    const allowed = new Set(chatIds.map(String));
+    const out = [];
+    for (const u of updates) {
+      const cb = u.callback_query;
+      if (cb && cb.message && allowed.has(String(cb.message.chat.id))) out.push({ type: 'button', data: cb.data, id: cb.id });
+      const m = u.message;
+      if (m && allowed.has(String(m.chat.id)) && typeof m.text === 'string') out.push({ type: 'text', text: m.text });
+    }
+    return out;
+  }
+
+  const answerButton = (id, text) => (dryRun ? Promise.resolve() : call('answerCallbackQuery', { callback_query_id: id, text }, 1).catch(() => {}));
+
+  return { call, send, readUpdates, answerButton };
 }
 
 module.exports = { createTelegram, TelegramError };

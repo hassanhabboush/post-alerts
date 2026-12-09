@@ -12,6 +12,7 @@ const crypto = require('crypto');
 
 const KEEP_DAYS = 21;
 const KEEP_MAX = 1500;
+const FORM_KEEP_DAYS = 7;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -28,6 +29,9 @@ function empty() {
     runners: {},        // runner -> { failingSince, failReason, downAlertSent }
     gapAlertAt: 0,
     lastReportDate: null,
+    formsSince: 0,      // unix s: registration links seen before this are not alarmed
+    forms: {},          // formKey -> see alarm.js
+    alarm: {},          // { last: last call, disp: loop dispatched, login: login warning sent }
   };
 }
 
@@ -44,6 +48,8 @@ function prune(state) {
   let entries = Object.entries(state.posts).filter(([, v]) => (v.t || v.s || 0) >= cutoff);
   if (entries.length > KEEP_MAX) entries = entries.sort((a, b) => (b[1].t || 0) - (a[1].t || 0)).slice(0, KEEP_MAX);
   state.posts = Object.fromEntries(entries);
+  const formCutoff = Date.now() / 1000 - FORM_KEEP_DAYS * 86400;
+  state.forms = Object.fromEntries(Object.entries(state.forms || {}).filter(([, v]) => (v.t || 0) >= formCutoff));
 }
 
 const serialize = (state) => { prune(state); return `${JSON.stringify(state, null, 1)}\n`; };

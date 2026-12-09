@@ -1,0 +1,41 @@
+# Keeps calling and reminding while a registration link is open (see src/alarm.js).
+# Started by the regular check (PC or GitHub) the moment a link appears; runs up to ~45 minutes,
+# stops as soon as someone presses "✅ سجلت". Logs never contain links, names or post text.
+name: alarm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # shared state (state/state.json)
+
+concurrency:
+  group: post-alarm
+  cancel-in-progress: false
+
+jobs:
+  alarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Call until someone confirms
+        env:
+          RUNNER: github-alarm
+          STATE_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CALL_USERS: ${{ secrets.CALL_USERS }}
+          FAMILY_DATA: ${{ secrets.FAMILY_DATA }}
+        run: node src/alarm.js

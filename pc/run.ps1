@@ -31,6 +31,9 @@ try {
   $env:ALERTS             = '0'
   $env:BROWSER_CHANNEL    = 'msedge'
   $env:LOCAL_DIR          = $data
+  $env:GOOGLE_PROFILE     = Join-Path $data 'google'   # signed in once with pc\google-login.ps1
+  if ($cfg.PSObject.Properties['FamilyData']) { $env:FAMILY_DATA = ConvertTo-Plain $cfg.FamilyData }
+  if ($cfg.PSObject.Properties['CallUsers'])  { $env:CALL_USERS  = ConvertTo-Plain $cfg.CallUsers }
 
   $script = Join-Path $root 'src\monitor.js'
   $out = & cmd.exe /d /c "`"$($cfg.NodePath)`" `"$script`" 2>&1"

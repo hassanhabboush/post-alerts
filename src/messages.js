@@ -99,7 +99,58 @@ function dailyReport(sentLast24h, lastPostTime) {
   return lines.join('\n');
 }
 
+// ---------- registration links ----------
+
+const code = (v) => `<code>${esc(v)}</code>`;
+
+function personLines(icon, label, p) {
+  if (!p) return [];
+  const extra = [p.id && `🪪 ${code(p.id)}`, p.dob && `🎂 ${code(`${p.dob.slice(8, 10)}/${p.dob.slice(5, 7)}/${p.dob.slice(0, 4)}`)}`].filter(Boolean);
+  return [`${icon} ${label}: ${code(p.name)}`, ...(extra.length ? [extra.join(' · ')] : [])];
+}
+
+/** Sent the moment a registration link appears: the link + the family data, each value tap-to-copy. */
+function formCard(url, postLine, fam) {
+  const lines = ['🚨 <b>رابط تسجيل جديد!</b>'];
+  if (postLine) lines.push(esc(trunc(postLine, 140)));
+  lines.push(esc(url));
+  if (fam) {
+    lines.push('', '<b>بياناتك للنسخ</b> (اضغط على أي قيمة بتنسخ):');
+    lines.push(...personLines('👨', 'الزوج', fam.husband), ...personLines('👩', 'الزوجة', fam.wife));
+    if (fam.phone) lines.push(`📞 ${code(fam.phone)}`);
+    if (fam.familySize) lines.push(`👪 عدد الأفراد: ${code(fam.familySize)}`);
+    if (fam.areas.length) lines.push(`📍 المنطقة: اختار الموجود من ${fam.areas.map(esc).join(' / ')}`);
+    lines.push(`❔ استلمت سابقاً: ${esc(fam.receivedBefore || 'لا')}`);
+  }
+  lines.push('', 'الرابط المعبّى جاهز بيوصلك بعد شوي إذا الجهاز شغال. لما تخلص اضغط ✅ عشان توقف الاتصالات.');
+  return lines.join('\n');
+}
+
+function prefillMessage(title, result) {
+  const lines = ['📝 <b>الفورم معبّى وجاهز</b>'];
+  if (title) lines.push(`<b>${esc(trunc(title, 120))}</b>`);
+  if (result.filled.length) lines.push('', `✅ عبّيت: ${result.filled.map(esc).join('، ')}`);
+  if (result.areaNote) lines.push(`📍 ${esc(result.areaNote)}`);
+  for (const n of result.notes || []) lines.push(`⚠️ ${esc(n)}`);
+  const req = result.missing.filter((m) => m.required);
+  const opt = result.missing.filter((m) => !m.required);
+  if (req.length) {
+    lines.push('', '✍️ <b>لازم تعبيهم بإيدك:</b>');
+    for (const m of req.slice(0, 12)) lines.push(`• ${esc(trunc(m.title, 90))}${m.options.length ? ` (${m.options.map(esc).join(' / ')})` : ''}`);
+  }
+  if (opt.length) lines.push('', `اختياري وما عبّيته: ${opt.slice(0, 8).map((m) => esc(trunc(m.title, 40))).join('، ')}`);
+  lines.push('', 'افتح الرابط، راجع كل إشي، وبعدين اضغط إرسال.');
+  return lines.join('\n');
+}
+
+const reminder = (n, max) => `⏰ <b>رابط التسجيل لسا مفتوح!</b> (تذكير ${n} من ${max})\nلما تخلص التسجيل اضغط ✅ سجلت.`;
+const alarmStopped = () => '✅ تمام، وقفت الاتصالات والتذكير.';
+const alarmTimeout = (url, minutes) => `⏹ وقفت الاتصالات بعد ${duration(minutes)}. إذا لسا ما سجلت، الرابط:\n${esc(url)}`;
+const formClosed = () => '🔒 الفورم انسكّر ووقف يستقبل تسجيلات، فوقفت الاتصالات.';
+const googleLogin = () => '⚠️ ما قدرت أقرأ الفورم لأنه جلسة جوجل على الجهاز انتهت. شغّل pc\\google-login.ps1 وسجل دخول من جديد. لحد ما تعمل هيك، بطاقة البيانات بتضل توصلك.';
+
 module.exports = {
   esc, trunc, fmtTime, duration, countPosts, gazaClock, nowSec,
   postMessage, welcome, downAlert, recovered, gapWarning, dailyReport,
+  formCard, prefillMessage, reminder, alarmStopped, alarmTimeout, formClosed, googleLogin,
 };

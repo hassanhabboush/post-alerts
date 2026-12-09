@@ -15,6 +15,10 @@ const facebook = require('./facebook');
 const { createTelegram } = require('./telegram');
 const store = require('./store');
 const msg = require('./messages');
+const alarm = require('./alarm');
+const forms = require('./forms');
+const { loadFamily } = require('./family');
+const { placeCalls } = require('./callmebot');
 
 const CLAIM_TTL = 10 * 60;       // seconds
 const FULL_EVERY = 60 * 60;      // PC: full view at least hourly (catches edits of older posts)
@@ -23,14 +27,23 @@ const GAP_ALERT_EVERY = 6 * 3600;
 
 const log = (...a) => console.log(new Date().toISOString(), ...a); // never log post content: GitHub logs are public
 
+const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+
 function readConfig(env = process.env) {
   const runner = env.RUNNER || 'local';
+  const family = loadFamily(env.FAMILY_DATA);
+  const googleProfile = env.GOOGLE_PROFILE || null;
   return {
+    family,
+    callUsers: list(env.CALL_USERS),           // Telegram usernames CallMeBot may call
+    googleProfile,                             // PC: browser profile signed in to Google (reads forms)
+    formsSecret: env.TELEGRAM_BOT_TOKEN || null, // encrypts form links in the public state
+    prefill: env.FULL_VIEW === '1' && !!family && !!googleProfile,
     runner,
     runId: `${runner}-${crypto.randomBytes(4).toString('hex')}`,
     profileUrl: env.PROFILE_URL,
     token: env.TELEGRAM_BOT_TOKEN,
-    chatIds: String(env.TELEGRAM_CHAT_ID || '').split(',').map((s) => s.trim()).filter(Boolean),
+    chatIds: list(env.TELEGRAM_CHAT_ID),
     dryRun: env.DRY_RUN === '1',
     fullView: env.FULL_VIEW === '1',   // this machine can load the whole timeline (home connection)
     alerts: env.ALERTS === '1',        // this runner reports outages (the always-on one)
@@ -210,6 +223,7 @@ async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
   result.sent = sent.size;
 
   // ---- edits (e.g. the registration link added to a post later) ----
+  const edited = new Set();
   if (!result.telegramFailed) {
     for (const p of posts) {
       if (!p.text || !p.time || t0 - p.time > EDIT_WINDOW) continue;
@@ -230,6 +244,7 @@ async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
       try {
         await tg.send(msg.postMessage(p, 'edit'));
         result.edits++;
+        edited.add(p.id);
       } catch (err) {
         result.telegramFailed = true;
         log(`telegram failed: ${err.message}`);
@@ -241,6 +256,16 @@ async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
         });
         break;
       }
+    }
+  }
+
+  // ---- registration links: card + calls (see alarm.js) ----
+  if (cfg.formsSecret && !result.telegramFailed) {
+    try {
+      const r = await alarm.handlePosts({ cfg, db, tg, posts, edited, now, log });
+      result.cards = r.cards;
+    } catch (e) {
+      log(`registration links: ${e.message}`);
     }
   }
 
@@ -286,11 +311,29 @@ async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
   return result;
 }
 
-async function main() {
-  const cfg = readConfig();
-  if (!cfg.profileUrl) throw new Error('PROFILE_URL is missing');
-  if (!cfg.dryRun && (!cfg.token || !cfg.chatIds.length)) throw new Error('TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing');
+/** Starts the GitHub alarm loop (.github/workflows/alarm.yml) through the official REST API. */
+async function dispatchAlarm(cfg) {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${cfg.stateRepo}/actions/workflows/alarm.yml/dispatches`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.githubToken}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'post-alerts',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ref: 'main' }),
+      signal: AbortSignal.timeout(20000),
+    });
+    return res.status === 204;
+  } catch (_) {
+    return false;
+  }
+}
 
+/** The shared pieces every entry point needs (monitor.js and alarm.js). */
+function buildContext(cfg) {
   const db = cfg.dryRun || !cfg.stateRepo
     ? new store.FileStore(cfg.stateFile)
     : new store.GitHubStore({
@@ -300,6 +343,22 @@ async function main() {
       committer: cfg.committerEmail ? { name: 'post-alerts', email: cfg.committerEmail } : null,
     });
   const tg = createTelegram({ token: cfg.token, chatIds: cfg.chatIds, dryRun: cfg.dryRun });
+  const api = {
+    placeCalls: cfg.dryRun ? async () => log('[dry-run] call skipped') : placeCalls,
+    dispatch: !cfg.dryRun && cfg.stateRepo && cfg.githubToken ? () => dispatchAlarm(cfg) : null,
+    resolveForm: forms.resolveForm,
+    readForm: forms.readForm,
+  };
+  return { cfg, db, tg, api, log, now: msg.nowSec };
+}
+
+async function main() {
+  const cfg = readConfig();
+  if (!cfg.profileUrl) throw new Error('PROFILE_URL is missing');
+  if (!cfg.dryRun && (!cfg.token || !cfg.chatIds.length)) throw new Error('TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing');
+
+  const ctx = buildContext(cfg);
+  const { db, tg } = ctx;
   const fb = {
     fetchNewest: (url) => facebook.fetchNewest(url),
     fetchTimeline: (opts) => facebook.fetchTimeline({
@@ -309,7 +368,13 @@ async function main() {
       ...opts,
     }),
   };
-  const result = await runCheck({ cfg, db, tg, fb, local: localMemory(cfg.localDir) });
+  let result = { telegramFailed: false };
+  try {
+    result = await runCheck({ cfg, db, tg, fb, local: localMemory(cfg.localDir) });
+  } finally {
+    // Calls and button presses must go on even if Facebook could not be read this time.
+    await alarm.tick(ctx).catch((e) => log(`alarm: ${e.message}`));
+  }
   if (result.telegramFailed) process.exitCode = 1;
 }
 
@@ -320,4 +385,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runCheck, readConfig, claimable };
+module.exports = { runCheck, readConfig, buildContext, claimable };

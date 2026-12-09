@@ -14,9 +14,10 @@ on:
         type: boolean
         default: false
 
-# Least privilege: the job may only write files of this repo (the state file).
+# Least privilege: write the state file, and start the alarm loop (alarm.yml) when a link appears.
 permissions:
   contents: write
+  actions: write
 
 # Never two GitHub checks at the same time.
 concurrency:
@@ -52,6 +53,8 @@ jobs:
           PROFILE_URL: ${{ secrets.PROFILE_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FAMILY_DATA: ${{ secrets.FAMILY_DATA }}
+          CALL_USERS: ${{ secrets.CALL_USERS }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           STATE_FILE: /tmp/state.json
         run: node src/monitor.js
