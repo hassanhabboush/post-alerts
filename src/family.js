@@ -14,7 +14,12 @@ function normDate(s) {
 
 function person(p) {
   if (!p || !p.name) return null;
-  return { name: String(p.name).trim().replace(/\s+/g, ' '), id: p.id ? String(p.id).replace(/\D/g, '') : null, dob: normDate(p.dob) };
+  return {
+    name: String(p.name).trim().replace(/\s+/g, ' '),
+    id: p.id ? String(p.id).replace(/\D/g, '') : null,
+    dob: normDate(p.dob),
+    phone: p.phone ? String(p.phone).replace(/[^\d+]/g, '') : null,
+  };
 }
 
 function loadFamily(json) {

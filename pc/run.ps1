@@ -31,9 +31,17 @@ try {
   $env:ALERTS             = '0'
   $env:BROWSER_CHANNEL    = 'msedge'
   $env:LOCAL_DIR          = $data
-  $env:GOOGLE_PROFILE     = Join-Path $data 'google'   # signed in once with pc\google-login.ps1
-  if ($cfg.PSObject.Properties['FamilyData']) { $env:FAMILY_DATA = ConvertTo-Plain $cfg.FamilyData }
-  if ($cfg.PSObject.Properties['CallUsers'])  { $env:CALL_USERS  = ConvertTo-Plain $cfg.CallUsers }
+  $env:RUN_SECONDS        = '55'   # the task starts every minute; a check every 30 seconds
+  $env:CHECK_EVERY        = '30'
+  $env:GOOGLE_PROFILE     = Join-Path $data 'chrome-google'   # signed in once with pc\google-login.ps1
+  $env:FORMS_BROWSER      = 'chrome'
+  if ($cfg.PSObject.Properties['FamilyData'])    { $env:FAMILY_DATA = ConvertTo-Plain $cfg.FamilyData }
+  if ($cfg.PSObject.Properties['CallUsers'])     { $env:CALL_USERS  = ConvertTo-Plain $cfg.CallUsers }
+  if ($cfg.PSObject.Properties['ChromeProfile']) {
+    # Registration links open by themselves in this Chrome profile (the family's Google account).
+    $env:CHROME_PROFILE = $cfg.ChromeProfile
+    $env:CHROME_PATH = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe' -ErrorAction SilentlyContinue).'(default)'
+  }
 
   $script = Join-Path $root 'src\monitor.js'
   $out = & cmd.exe /d /c "`"$($cfg.NodePath)`" `"$script`" 2>&1"

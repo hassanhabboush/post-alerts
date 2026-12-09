@@ -2,13 +2,16 @@
   Adds the registration-link settings to the encrypted PC config (Windows DPAPI), keeping the rest:
     -FamilyFile  a UTF-8 JSON file with the family data (see README); delete it afterwards
     -CallUsers   Telegram usernames CallMeBot may call, comma separated (e.g. @name1,@name2)
+    -ChromeProfile  the Chrome profile folder registration links open in (e.g. "Profile 94");
+                    see chrome://version > Profile Path
 
   Usage:
     powershell -ExecutionPolicy Bypass -File pc\configure.ps1 -FamilyFile C:\path\family.json -CallUsers @name
 #>
 param(
   [string]$FamilyFile,
-  [string]$CallUsers
+  [string]$CallUsers,
+  [string]$ChromeProfile
 )
 $ErrorActionPreference = 'Stop'
 
@@ -22,6 +25,9 @@ if ($FamilyFile) {
 }
 if ($CallUsers) {
   $cfg | Add-Member -NotePropertyName CallUsers -NotePropertyValue (ConvertTo-SecureString $CallUsers -AsPlainText -Force) -Force
+}
+if ($ChromeProfile) {
+  $cfg | Add-Member -NotePropertyName ChromeProfile -NotePropertyValue $ChromeProfile -Force
 }
 $cfg | Export-Clixml -Path $path
 Write-Output 'Saved (encrypted for this Windows user).'

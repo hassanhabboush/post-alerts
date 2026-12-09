@@ -1,5 +1,5 @@
 # Keeps calling and reminding while a registration link is open (see src/alarm.js).
-# Started by the regular check (PC or GitHub) the moment a link appears; runs up to ~45 minutes,
+# Started by the regular check (PC or GitHub) the moment a link appears; runs up to ~13 minutes,
 # stops as soon as someone presses "✅ سجلت". Logs never contain links, names or post text.
 name: alarm
 
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   alarm:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

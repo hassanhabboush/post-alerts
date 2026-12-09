@@ -122,7 +122,7 @@ function formCard(url, postLine, fam) {
     if (fam.areas.length) lines.push(`📍 المنطقة: اختار الموجود من ${fam.areas.map(esc).join(' / ')}`);
     lines.push(`❔ استلمت سابقاً: ${esc(fam.receivedBefore || 'لا')}`);
   }
-  lines.push('', 'الرابط المعبّى جاهز بيوصلك بعد شوي إذا الجهاز شغال. لما تخلص اضغط ✅ عشان توقف الاتصالات.');
+  lines.push('', 'إذا الجهاز شغال: الرابط بيفتح لحاله على كروم، والرابط المعبّى بيوصلك خلال ثواني. لما تخلص اضغط ✅ عشان توقف الاتصالات.');
   return lines.join('\n');
 }
 
@@ -143,12 +143,12 @@ function prefillMessage(title, result) {
   return lines.join('\n');
 }
 
-const reminder = (n, max) => `⏰ <b>رابط التسجيل لسا مفتوح!</b> (تذكير ${n} من ${max})\nلما تخلص التسجيل اضغط ✅ سجلت.`;
+const reminder = (minutes) => `⏰ <b>رابط التسجيل نزل من ${duration(minutes)}!</b>\nسجّل بسرعة، ولما تخلص اضغط ✅ سجلت عشان أوقف الاتصالات.`;
 const alarmStopped = () => '✅ تمام، وقفت الاتصالات والتذكير.';
 const alarmTimeout = (url, minutes) => `⏹ وقفت الاتصالات بعد ${duration(minutes)}. إذا لسا ما سجلت، الرابط:\n${esc(url)}`;
 const formClosed = () => '🔒 الفورم انسكّر ووقف يستقبل تسجيلات، فوقفت الاتصالات.';
 const callsNotAuthorized = () => '📵 الاتصالات ما بترن لأنه CallMeBot مش مفعّل لحسابك. افتح https://api2.callmebot.com/txt/auth.php ووافق، أو ابعت /start لـ @CallMeBot_txtbot، وخلي إعدادات تيليجرام ← الخصوصية ← المكالمات: الكل.';
-const googleLogin = () => '⚠️ ما قدرت أقرأ الفورم لأنه جلسة جوجل على الجهاز انتهت. شغّل pc\\google-login.ps1 وسجل دخول من جديد. لحد ما تعمل هيك، بطاقة البيانات بتضل توصلك.';
+const googleLogin = () => '⚠️ ما قدرت أعبّي الفورم لأنه حساب جوجل مش مسجّل دخول في كروم البوت على الجهاز. شغّل pc\\google-login.ps1 وسجل دخول. لحد ما تعمل هيك، الرابط العادي بيفتح على كروم وبطاقة البيانات بتضل توصلك.';
 
 module.exports = {
   esc, trunc, fmtTime, duration, countPosts, gazaClock, nowSec,

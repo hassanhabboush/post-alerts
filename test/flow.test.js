@@ -68,7 +68,7 @@ test('first run remembers existing posts and sends only the welcome + one exampl
   assert.equal(pc.sent.length, 2, 'nothing new on the second run');
 });
 
-test('a burst of posts is fully delivered by the PC, oldest first', async () => {
+test('a burst of posts is fully delivered by the PC: the newest at once, then the rest oldest first', async () => {
   const { db } = setup();
   const tl = [post(1, -90), post(2, -80), post(3, -70)];
   const pc = runner('pc', { db, timeline: () => tl, full: true });
@@ -78,7 +78,8 @@ test('a burst of posts is fully delivered by the PC, oldest first', async () => 
   await pc.run();
   const got = newPosts(pc.sent);
   assert.equal(got.length, 3);
-  assert.ok(got[0].includes('\nA\n') && got[2].includes('\nC\n'));
+  assert.ok(got[0].includes('\nC\n'), 'the newest is sent before the slow full view');
+  assert.ok(got[1].includes('\nA\n') && got[2].includes('\nB\n'));
 });
 
 test('a post missed by GitHub (limited view) is caught by the PC later; nothing is sent twice', async () => {

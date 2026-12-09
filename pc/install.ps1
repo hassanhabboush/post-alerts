@@ -8,7 +8,7 @@
     powershell -ExecutionPolicy Bypass -File pc\install.ps1 -Minutes 2
 #>
 param(
-  [int]$Minutes = 2,
+  [int]$Minutes = 1,   # each run keeps checking every 30 seconds for 55 seconds (see run.ps1)
   [string]$Repo = 'hassanhabboush/post-alerts',
   [string]$CommitterEmail = '108328164+hassanhabboush@users.noreply.github.com'
 )
@@ -39,7 +39,7 @@ $cfg = [pscustomobject]@{
   GhPath           = $gh
 }
 # Keep the settings added by configure.ps1.
-foreach ($name in 'FamilyData', 'CallUsers') {
+foreach ($name in 'FamilyData', 'CallUsers', 'ChromeProfile') {
   if ($old -and $old.PSObject.Properties[$name]) { $cfg | Add-Member -NotePropertyName $name -NotePropertyValue $old.$name }
 }
 $cfg | Export-Clixml -Path $cfgPath

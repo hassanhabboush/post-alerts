@@ -169,6 +169,24 @@ function chooseArea(options, areas) {
   return found;
 }
 
+/** The option that holds a number: "7", "5-7", "من 5 الى 8", "7 فأكثر", "أكثر من 6", "+6". */
+function chooseCount(options, n) {
+  if (!Number.isFinite(n)) return null;
+  const nums = (o) => (norm(o).match(/\d+/g) || []).map(Number);
+  const exact = options.find((o) => { const x = nums(o); return x.length === 1 && x[0] === n && !/اكثر|فوق|اقل|\+|more|less/i.test(norm(o) + o); });
+  if (exact) return exact;
+  return options.find((o) => {
+    const x = nums(o);
+    const t = norm(o);
+    if (x.length >= 2) return n >= Math.min(x[0], x[1]) && n <= Math.max(x[0], x[1]);
+    if (x.length !== 1) return false;
+    if (/اكثر من|more than/.test(t)) return n > x[0];
+    if (/فاكثر|فما فوق|او اكثر|or more/.test(t) || /\+/.test(o)) return n >= x[0];
+    if (/اقل من|less than/.test(t)) return n < x[0];
+    return false;
+  }) || null;
+}
+
 const chooseNo = (options) => options.find((o) => /^(لا|no)$/.test(norm(o))) || options.find((o) => /^(لا|no)\b/.test(norm(o)));
 
 const ROLE_AR = { husband: 'الزوج', wife: 'الزوجة' };
@@ -222,7 +240,8 @@ function answerForm(form, fam, nowMs = Date.now()) {
       else if (kind === 'firstName') value = parts[0];
       else if (kind === 'grandName' && parts.length >= 4) value = parts[2];
       else if (kind === 'familyName' && parts.length >= 2) value = parts[parts.length - 1];
-      else if (kind === 'phone') value = fam.phone;
+      // A question about the wife's own phone is left to the family: the number on file is the husband's.
+      else if (kind === 'phone') value = role === 'wife' ? p.phone : (p.phone || fam.phone);
       else if (kind === 'email') value = fam.email;
       else if (kind === 'familySize') value = fam.familySize;
       if (value && KIND_AR[kind]) label = `${KIND_AR[kind]} ${ROLE_AR[role]}`;
@@ -230,6 +249,9 @@ function answerForm(form, fam, nowMs = Date.now()) {
     } else if (!choice(f) && !p && ['phone', 'email', 'familySize'].includes(kind)) {
       value = fam[kind];
       if (value) label = { phone: 'الجوال', email: 'الإيميل', familySize: 'عدد الأفراد' }[kind];
+    } else if (choice(f) && kind === 'familySize' && fam.familySize) {
+      value = chooseCount(f.options, Number(fam.familySize));
+      if (value) label = `عدد الأفراد: ${value}`;
     }
 
     if (value) {
@@ -249,5 +271,5 @@ function prefillUrl(form, answers) {
 
 module.exports = {
   findFormLinks, canonicalForm, resolveForm, parseFormHtml, readForm, answerForm, prefillUrl,
-  norm, chooseArea, detectKind, detectRole,
+  norm, chooseArea, chooseCount, detectKind, detectRole,
 };

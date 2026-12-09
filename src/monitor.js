@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const facebook = require('./facebook');
 const { createTelegram } = require('./telegram');
 const store = require('./store');
@@ -26,6 +27,7 @@ const EDIT_WINDOW = 3 * 86400;   // edits are reported for posts up to 3 days ol
 const GAP_ALERT_EVERY = 6 * 3600;
 
 const log = (...a) => console.log(new Date().toISOString(), ...a); // never log post content: GitHub logs are public
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -36,9 +38,14 @@ function readConfig(env = process.env) {
   return {
     family,
     callUsers: list(env.CALL_USERS),           // Telegram usernames CallMeBot may call
-    googleProfile,                             // PC: browser profile signed in to Google (reads forms)
+    googleProfile,                             // PC: the bot's Chrome profile, signed in to Google (reads forms)
+    formsChannel: env.FORMS_BROWSER || 'chrome',
     formsSecret: env.TELEGRAM_BOT_TOKEN || null, // encrypts form links in the public state
     prefill: env.FULL_VIEW === '1' && !!family && !!googleProfile,
+    chromePath: env.CHROME_PATH || null,       // PC: open registration links in the family's own Chrome
+    chromeProfile: env.CHROME_PROFILE || null, //     profile folder, e.g. "Profile 94"
+    runSeconds: Number(env.RUN_SECONDS) || 0,  // PC: keep checking for this long (the task starts every minute)
+    checkEvery: Math.max(20, Number(env.CHECK_EVERY) || 30),
     runner,
     runId: `${runner}-${crypto.randomBytes(4).toString('hex')}`,
     profileUrl: env.PROFILE_URL,
@@ -85,17 +92,84 @@ function claimable(e, now, runId) {
   return now - e.c > CLAIM_TTL;           // released or abandoned claim
 }
 
-async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
+async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec, alarmCtx = null }) {
   const t0 = now();
   let { state } = await db.load();
   const startedAt = state.startedAt;
   const anchor = Math.max(state.verifiedUpTo || 0, startedAt || 0);
-  const result = { ok: false, sent: 0, edits: 0, full: false, telegramFailed: false };
+  const result = { ok: false, sent: 0, edits: 0, cards: 0, full: false, telegramFailed: false };
+
+  /** Claims new posts (atomic, oldest first), sends them, then confirms (or releases for a retry). */
+  async function announce(list) {
+    const claimed = [];
+    ({ state } = await store.update(db, (s) => {
+      claimed.length = 0;
+      let changed = false;
+      for (const p of byTime(list)) {
+        const k = store.key(p.id);
+        const e = s.posts[k];
+        if (!claimable(e, t0, cfg.runId)) continue;
+        const isNew = (p.time || t0) >= s.startedAt - 600;
+        if (!isNew) { s.posts[k] = { t: p.time, h: store.textHash(p.text), q: 1 }; changed = true; continue; }
+        claimed.push(p);
+        if (e && e.by === cfg.runId) continue;
+        s.posts[k] = { t: p.time, h: store.textHash(p.text), c: t0, by: cfg.runId };
+        changed = true;
+      }
+      return changed;
+    }));
+    const sent = new Set();
+    for (const p of claimed) {
+      try {
+        await tg.send(msg.postMessage(p, 'new'), { photos: p.photos });
+        sent.add(p.id);
+      } catch (e) {
+        result.telegramFailed = true;
+        log(`telegram failed: ${e.message}`);
+        break;
+      }
+    }
+    if (claimed.length) {
+      const at = now();
+      ({ state } = await store.update(db, (s) => {
+        let changed = false;
+        for (const p of claimed) {
+          const e = s.posts[store.key(p.id)];
+          if (!e || e.by !== cfg.runId || e.s) continue;
+          if (sent.has(p.id)) { e.s = at; delete e.c; delete e.by; } else { e.c = 0; } // c=0: free for the next run
+          changed = true;
+        }
+        return changed;
+      }));
+    }
+    result.sent += sent.size;
+  }
+
+  /** Registration links: the card, then the first call and the pre-filled link right away (alarm.js). */
+  async function registerLinks(list, edited = new Set()) {
+    if (!cfg.formsSecret || result.telegramFailed) return;
+    try {
+      const r = await alarm.handlePosts({ cfg, db, tg, posts: list, edited, now, log });
+      result.cards += r.cards;
+      if (r.cards && alarmCtx) await alarm.tick(alarmCtx);
+    } catch (e) {
+      log(`registration links: ${e.message}`);
+    }
+  }
 
   // ---- 1. light check ----
   const quick = await fb.fetchNewest(cfg.profileUrl);
   log(`light: ${quick.posts.length} post(s) in ${(quick.ms / 1000).toFixed(1)}s${quick.reason ? `, problem=${quick.reason}` : ''}`);
   const byId = new Map(quick.posts.map((p) => [p.id, p]));
+
+  // ---- fast path: a new newest post goes out before anything slow (registration closes in minutes) ----
+  if (startedAt && quick.posts.length) {
+    const fresh = quick.posts.filter((p) => claimable(state.posts[store.key(p.id)], t0, cfg.runId));
+    if (fresh.length) {
+      await announce(fresh);
+      await registerLinks(fresh);
+    }
+  }
 
   // ---- 2. full view when continuity is not yet verified ----
   const stale = Object.values(state.posts).some((e) => 'c' in e && !e.s && !e.q && t0 - e.c > CLAIM_TTL);
@@ -176,51 +250,8 @@ async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
     return result;
   }
 
-  // ---- 3. claim new posts (atomic), oldest first ----
-  const claimed = [];
-  ({ state } = await store.update(db, (s) => {
-    claimed.length = 0;
-    let changed = false;
-    for (const p of posts) {
-      const k = store.key(p.id);
-      const e = s.posts[k];
-      if (!claimable(e, t0, cfg.runId)) continue;
-      const announce = (p.time || t0) >= s.startedAt - 600;
-      if (!announce) { s.posts[k] = { t: p.time, h: store.textHash(p.text), q: 1 }; changed = true; continue; }
-      claimed.push(p);
-      if (e && e.by === cfg.runId) continue;
-      s.posts[k] = { t: p.time, h: store.textHash(p.text), c: t0, by: cfg.runId };
-      changed = true;
-    }
-    return changed;
-  }));
-
-  // ---- send, then confirm (or release for a retry) ----
-  const sent = new Set();
-  for (const p of claimed) {
-    try {
-      await tg.send(msg.postMessage(p, 'new'), { photos: p.photos });
-      sent.add(p.id);
-    } catch (e) {
-      result.telegramFailed = true;
-      log(`telegram failed: ${e.message}`);
-      break;
-    }
-  }
-  if (claimed.length) {
-    const at = now();
-    ({ state } = await store.update(db, (s) => {
-      let changed = false;
-      for (const p of claimed) {
-        const e = s.posts[store.key(p.id)];
-        if (!e || e.by !== cfg.runId || e.s) continue;
-        if (sent.has(p.id)) { e.s = at; delete e.c; delete e.by; } else { e.c = 0; } // c=0: free for the next run
-        changed = true;
-      }
-      return changed;
-    }));
-  }
-  result.sent = sent.size;
+  // ---- 3. everything else that is new (posts the light check could not see) ----
+  if (!result.telegramFailed) await announce(posts);
 
   // ---- edits (e.g. the registration link added to a post later) ----
   const edited = new Set();
@@ -259,15 +290,8 @@ async function runCheck({ cfg, db, tg, fb, local, now = msg.nowSec }) {
     }
   }
 
-  // ---- registration links: card + calls (see alarm.js) ----
-  if (cfg.formsSecret && !result.telegramFailed) {
-    try {
-      const r = await alarm.handlePosts({ cfg, db, tg, posts, edited, now, log });
-      result.cards = r.cards;
-    } catch (e) {
-      log(`registration links: ${e.message}`);
-    }
-  }
+  // ---- registration links in any post, including ones added by an edit ----
+  await registerLinks(posts, edited);
 
   // ---- move the "verified" watermark (full view only) ----
   if (cfg.fullView && full && full.posts.length && !result.telegramFailed) {
@@ -344,10 +368,14 @@ function buildContext(cfg) {
     });
   const tg = createTelegram({ token: cfg.token, chatIds: cfg.chatIds, dryRun: cfg.dryRun });
   const api = {
-    placeCalls: cfg.dryRun ? async () => log('[dry-run] call skipped') : placeCalls,
+    placeCalls: cfg.dryRun ? async () => { log('[dry-run] call skipped'); return []; } : placeCalls,
     dispatch: !cfg.dryRun && cfg.stateRepo && cfg.githubToken ? () => dispatchAlarm(cfg) : null,
     resolveForm: forms.resolveForm,
     readForm: forms.readForm,
+    // PC: a new tab in the family's own Chrome profile (no shell; alarm.js only passes form links).
+    openUrl: !cfg.dryRun && cfg.chromePath && cfg.chromeProfile
+      ? (url) => spawn(cfg.chromePath, [`--profile-directory=${cfg.chromeProfile}`, url], { detached: true, stdio: 'ignore' }).unref()
+      : null,
   };
   return { cfg, db, tg, api, log, now: msg.nowSec };
 }
@@ -368,14 +396,32 @@ async function main() {
       ...opts,
     }),
   };
-  let result = { telegramFailed: false };
-  try {
-    result = await runCheck({ cfg, db, tg, fb, local: localMemory(cfg.localDir) });
-  } finally {
-    // Calls and button presses must go on even if Facebook could not be read this time.
-    await alarm.tick(ctx).catch((e) => log(`alarm: ${e.message}`));
+  const local = localMemory(cfg.localDir);
+
+  // GitHub: one check. PC: the task starts every minute and checks every `checkEvery` seconds for
+  // `runSeconds`; while a registration link is ringing it also reads ✅ presses every 5 seconds.
+  const start = Date.now();
+  const end = start + cfg.runSeconds * 1000;
+  let nextCheck = start;
+  let failed = false;
+  for (;;) {
+    if (Date.now() >= nextCheck) {
+      nextCheck = Date.now() + cfg.checkEvery * 1000;
+      try {
+        const r = await runCheck({ cfg, db, tg, fb, local, alarmCtx: ctx });
+        if (r.telegramFailed) failed = true;
+      } catch (e) {
+        log(`FAILED: ${e.message}`); // our messages never contain the token or the profile link
+        failed = true;
+      }
+    }
+    // Calls and button presses go on even if Facebook could not be read this time.
+    const live = await alarm.tick(ctx).catch((e) => { log(`alarm: ${e.message}`); return false; });
+    const left = end - Date.now();
+    if (left <= 0 || (!live && nextCheck >= end)) break;
+    await sleep(Math.max(0, Math.min(live ? alarm.POLL_MS : nextCheck - Date.now(), left)));
   }
-  if (result.telegramFailed) process.exitCode = 1;
+  if (failed) process.exitCode = 1;
 }
 
 if (require.main === module) {

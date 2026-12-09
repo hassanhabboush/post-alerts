@@ -1,9 +1,12 @@
 'use strict';
-// Registration links (Google Forms). The moment a post with one appears:
+// Registration links (Google Forms). Registration often closes within minutes, so everything here
+// is built for speed. The moment a post with a link appears:
 //   1. a card: the link + the family's data (tap to copy) + a "✅ سجلت" button;
-//   2. a phone call (CallMeBot) and a Telegram reminder about every 2 minutes, until someone
-//      presses ✅ (or writes "سجلت"), the form closes, or 45 minutes pass;
-//   3. on the PC (signed-in Google profile): the form is read and a pre-filled link is sent.
+//   2. a phone call (CallMeBot) right away, then back to back (~every 50 s, 15 s when the service
+//      is busy) with a Telegram reminder, until someone presses ✅ (or writes "سجلت"), the form
+//      closes, or 10 minutes pass;
+//   3. on the PC: the form is read with the bot's signed-in Chrome profile, a pre-filled link is
+//      sent, and the link opens by itself in the family's own Chrome.
 // Nothing is ever submitted: the family reviews the form and presses Submit themselves.
 //
 // Every runner (PC, GitHub check, GitHub alarm loop) works through the shared state with
@@ -16,16 +19,20 @@ const msg = require('./messages');
 const forms = require('./forms');
 
 const CLAIM_TTL = 10 * 60;
-const CALL_GAP = 110;             // seconds between two calls
-const MAX_CALLS = 20;
-const WINDOW = 45 * 60;           // calls stop 45 minutes after the link appeared
+const CALL_GAP = 50;              // seconds: a Telegram call rings ~45 s, the next one follows
+const RETRY_GAP = 15;             // the call service was busy: try again soon
+const REMIND_GAP = 50;            // Telegram reminders, alongside the calls
+const WINDOW = 10 * 60;           // calls stop 10 minutes after the link appeared
+const MAX_CALLS = 30;             // attempts, a safety limit
 const LINK_AGE = 3 * 86400;       // links in posts up to 3 days old are watched (edits add links)
 const PREFILL_AGE = 6 * 3600;     // a pre-filled link is still useful hours later
 const PREFILL_TRIES = 3;
-const RECHECK = 10 * 60;          // PC: is the form still open? / retry after a Google sign-in
+const RECHECK = 60;               // PC, while calling: is the form still open?
+const LOGIN_RETRY = 10 * 60;      // PC: try again after a Google sign-in
 const LOGIN_WARN_EVERY = 6 * 3600;
-const POLL_MS = 8000;             // alarm loop: how often button presses are read
-const LOOP_MS = 44 * 60 * 1000;
+const STALLED = 3 * 60;           // no call for this long: start the GitHub loop again
+const POLL_MS = 5000;             // how often button presses are read while calling
+const LOOP_MS = 13 * 60 * 1000;   // GitHub alarm job: a little longer than the window
 
 const CALL_TEXT = 'انتبه! نزل رابط تسجيل مساعدات جديد. افتح التيليجرام وسجل الآن.';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -56,13 +63,17 @@ function unseal(secret, blob) {
 
 // ---------- state helpers ----------
 // forms[key] = { t: found at, u: sealed link, q?: 1 (old link, no alarm),
-//   cc?/by?: card claim, card?: card sent at, calls?: n, ack?: stopped at, ackBy?, end?: timed out at,
-//   pf?: 'ok'|'login'|'closed'|'error' (pre-fill), pft?: tries, chk?: last form check }
+//   cc?/by?: card claim, card?: card sent at, calls?: attempts, ack?: stopped at, ackBy?,
+//   end?: timed out at, pf?: 'ok'|'login'|'closed'|'error' (pre-fill), pft?: tries,
+//   chk?: last form read, op?: opened on the PC }
+// alarm = { last: last call, retry?: 1 (last call was skipped), rem: last reminder,
+//   disp: GitHub loop started, login: sign-in warning sent }
 
 const isActive = (f, now) => !f.q && !f.ack && !f.end && !!f.card && now - f.t < WINDOW && (f.calls || 0) < MAX_CALLS;
 const activeKeys = (s, now) => Object.keys(s.forms || {}).filter((k) => isActive(s.forms[k], now));
 const ackRow = (fk) => [{ text: '✅ سجلت', callback_data: `ack:${fk}` }];
 const linkRow = (text, url) => [{ text, url }];
+const safeFormUrl = (u) => /^https:\/\/(docs\.google\.com\/forms\/|forms\.gle\/)/i.test(String(u || ''));
 
 function firstLine(text) {
   return String(text || '').split('\n').map((l) => l.trim()).find((l) => l && !/https?:\/\/|forms\.gle/i.test(l)) || '';
@@ -136,6 +147,7 @@ async function handlePosts({ cfg, db, tg, posts, edited = new Set(), now, log })
       if (f.card || f.q) delete f.cc;
       changed = true;
     }
+    if (sent.size) s.alarm.rem = at; // the card is the first notification
     return changed;
   });
   if (sent.size) log(`registration link: ${sent.size} card(s) sent`);
@@ -182,33 +194,49 @@ async function processUpdates({ db, tg, now, log }) {
 
 // ---------- 3. calls ----------
 
-/** Places the next call if one is due. The state decides who calls, so calls never overlap. */
+/** Places the next call / reminder when due. The state decides who calls, so calls never overlap. */
 async function maybeCall({ cfg, db, tg, now, api, log }) {
   const t0 = now();
   let due = null;
   const { state } = await store.update(db, (s) => {
     due = null;
-    if (t0 - (s.alarm.last || 0) < CALL_GAP) return false;
     const keys = activeKeys(s, t0);
     if (!keys.length) return false;
-    for (const k of keys) s.forms[k].calls = (s.forms[k].calls || 0) + 1;
-    const newest = keys.sort((a, b) => s.forms[b].t - s.forms[a].t)[0];
-    s.alarm.last = t0;
-    due = { fk: newest, n: s.forms[newest].calls };
+    const a = s.alarm;
+    const call = t0 - (a.last || 0) >= (a.retry ? RETRY_GAP : CALL_GAP);
+    const remind = t0 - (a.rem || 0) >= REMIND_GAP;
+    if (!call && !remind) return false;
+    const newest = keys.sort((x, y) => s.forms[y].t - s.forms[x].t)[0];
+    due = { fk: newest, call, remind, since: t0 - s.forms[newest].t, first: false };
+    if (call) {
+      a.last = t0;
+      a.retry = 0;
+      for (const k of keys) s.forms[k].calls = (s.forms[k].calls || 0) + 1;
+      due.first = s.forms[newest].calls === 1;
+    }
+    if (remind) a.rem = t0;
     return true;
   });
   if (!due) return { called: false, state };
-  log(`alarm: call ${due.n}/${MAX_CALLS}`);
+
   const [results] = await Promise.all([
-    api.placeCalls({ users: cfg.callUsers, text: CALL_TEXT, log }),
-    // The card itself was the first notification.
-    due.n > 1 ? tg.send(msg.reminder(due.n, MAX_CALLS), { buttons: [ackRow(due.fk)] }).catch((e) => log(`reminder not sent: ${e.message}`)) : null,
+    due.call ? api.placeCalls({ users: cfg.callUsers, text: CALL_TEXT, log }) : null,
+    due.remind ? tg.send(msg.reminder(due.since / 60), { buttons: [ackRow(due.fk)] }).catch((e) => log(`reminder not sent: ${e.message}`)) : null,
   ]);
-  // Tell the family once per link if the calls cannot ring (CallMeBot not authorized).
-  if (due.n === 1 && (results || []).some((r) => r.unauthorized)) {
-    await tg.send(msg.callsNotAuthorized()).catch(() => {});
+  if (due.call) {
+    const list = results || [];
+    if (list.length && list.every((r) => !r.ok) && list.some((r) => r.transient)) {
+      // Skipped by the service: the next attempt comes after RETRY_GAP instead of CALL_GAP.
+      await store.update(db, (s) => {
+        if (s.alarm.last !== t0) return false;
+        s.alarm.retry = 1;
+        return true;
+      });
+    }
+    // Tell the family once per link if the calls cannot ring (CallMeBot not authorized).
+    if (due.first && list.some((r) => r.unauthorized)) await tg.send(msg.callsNotAuthorized()).catch(() => {});
   }
-  return { called: true, state };
+  return { called: due.call, state };
 }
 
 /** Links nobody confirmed within the window: one last message, then silence. */
@@ -237,8 +265,8 @@ async function maybeDispatch({ db, now, api, log }) {
   await store.update(db, (s) => {
     go = false;
     if (!activeKeys(s, t0).length) return false;
-    const stalled = t0 - (s.alarm.last || 0) > 5 * 60;
-    if (t0 - (s.alarm.disp || 0) < (stalled ? 5 * 60 : WINDOW)) return false;
+    const stalled = t0 - (s.alarm.last || 0) > STALLED;
+    if (t0 - (s.alarm.disp || 0) < (stalled ? STALLED : WINDOW)) return false;
     s.alarm.disp = t0;
     go = true;
     return true;
@@ -246,7 +274,12 @@ async function maybeDispatch({ db, now, api, log }) {
   if (go) log(`alarm loop ${(await api.dispatch()) ? 'started' : 'could not be started'}`);
 }
 
-// ---------- 4. pre-filled link (PC) ----------
+// ---------- 4. pre-filled link and Chrome (PC) ----------
+
+function openOnPc(api, url, log) {
+  if (!api.openUrl || !safeFormUrl(url)) return;
+  try { api.openUrl(url); log('form opened in Chrome'); } catch (e) { log(`could not open Chrome: ${e.message}`); }
+}
 
 async function prefill({ cfg, db, tg, now, api, log }) {
   if (!cfg.prefill) return;
@@ -254,14 +287,14 @@ async function prefill({ cfg, db, tg, now, api, log }) {
   const { state } = await db.load();
   for (const [fk, f] of Object.entries(state.forms)) {
     if (f.q || f.ack || !f.card || !f.u) continue;
-    const retry = f.pf === 'login' && t0 - (f.chk || 0) >= RECHECK;
+    const retry = f.pf === 'login' && t0 - (f.chk || 0) >= LOGIN_RETRY;
     const fill = (!f.pf || retry) && t0 - f.t < PREFILL_AGE && (f.pft || 0) < PREFILL_TRIES;
     const check = f.pf === 'ok' && isActive(f, t0) && t0 - (f.chk || 0) >= RECHECK;
     if (!fill && !check) continue;
 
     const url = unseal(cfg.formsSecret, f.u);
     const resolved = url && await api.resolveForm(url).catch(() => null);
-    const r = resolved ? await api.readForm(resolved, { profileDir: cfg.googleProfile, channel: cfg.channel }) : { status: 'error' };
+    const r = resolved ? await api.readForm(resolved, { profileDir: cfg.googleProfile, channel: cfg.formsChannel }) : { status: 'error' };
     log(`form: ${r.status}`);
     const at = now();
 
@@ -300,15 +333,19 @@ async function prefill({ cfg, db, tg, now, api, log }) {
       const result = forms.answerForm(r.form, cfg.family, at * 1000);
       const link = forms.prefillUrl(r.form, result.answers);
       let mine = false;
+      let open = false;
       await store.update(db, (s) => {
         const x = s.forms[fk];
         mine = false;
+        open = false;
         if (!x || x.pf === 'ok') return false;
         x.pf = 'ok'; x.chk = at;
+        if (api.openUrl && !x.op && !x.ack) { x.op = at; open = true; }
         mine = true;
         return true;
       });
       if (!mine) continue;
+      if (open) openOnPc(api, link, log);
       try {
         await tg.send(msg.prefillMessage(r.form.title, result), {
           buttons: [linkRow('📝 افتح الرابط المعبّى', link), ...(isActive(f, at) ? [ackRow(fk)] : [])],
@@ -329,38 +366,60 @@ async function prefill({ cfg, db, tg, now, api, log }) {
   }
 }
 
-// ---------- one pass, and the GitHub loop ----------
+/** PC: when no pre-filled link can be made (yet), open the plain link in Chrome right away. */
+async function openPlain({ cfg, db, now, api, log }) {
+  if (!api.openUrl) return;
+  const t0 = now();
+  const opened = [];
+  await store.update(db, (s) => {
+    opened.length = 0;
+    for (const f of Object.values(s.forms)) {
+      if (f.op || !isActive(f, t0)) continue;
+      const noPrefill = !cfg.prefill || f.pf === 'login' || f.pf === 'error' || (f.pft || 0) >= 1;
+      if (!noPrefill) continue;
+      f.op = t0;
+      opened.push(f.u);
+    }
+    return opened.length > 0;
+  });
+  for (const u of opened) openOnPc(api, unseal(cfg.formsSecret, u), log);
+}
 
-/** Everything that must happen on every run, even when Facebook could not be read. */
+// ---------- one pass, and the alarm loop ----------
+
+/**
+ * Everything that must happen on every pass, even when Facebook could not be read.
+ * @returns {Promise<boolean>} true while a link is ringing (the caller then polls every few seconds)
+ */
 async function tick(ctx) {
-  if (!ctx.cfg.formsSecret) return;
+  if (!ctx.cfg.formsSecret) return false;
   const t0 = ctx.now();
   const { state } = await ctx.db.load();
   const list = Object.values(state.forms || {});
   const live = list.some((f) => !f.q && !f.ack && !f.end && f.card);
-  const fillable = ctx.cfg.prefill && list.some((f) => !f.q && !f.ack && f.card && f.pf !== 'ok' && f.pf !== 'closed' && f.pf !== 'error' && t0 - f.t < PREFILL_AGE);
-  if (!live && !fillable) return;
+  const fillable = ctx.cfg.prefill && list.some((f) => !f.q && !f.ack && f.card && !['ok', 'closed', 'error'].includes(f.pf) && t0 - f.t < PREFILL_AGE);
+  if (!live && !fillable) return false;
   if (live) {
     await processUpdates(ctx);
     await finishExpired(ctx);
-    await maybeCall(ctx);
-    await maybeDispatch(ctx);
   }
-  await prefill(ctx);
+  // Calling and reading the form at the same time: neither waits for the other.
+  await Promise.all([
+    live ? maybeCall(ctx) : null,
+    live ? maybeDispatch(ctx) : null,
+    prefill(ctx).then(() => openPlain(ctx)),
+  ]);
+  return live;
 }
 
-/** GitHub alarm job: reads button presses every few seconds and calls on time, for up to 44 minutes. */
+/** GitHub alarm job: reads button presses every few seconds and calls on time. */
 async function loop(ctx, { maxMs = LOOP_MS, pollMs = POLL_MS } = {}) {
   const start = Date.now();
-  let nextCall = 0;
   while (Date.now() - start < maxMs) {
-    if (await processUpdates(ctx)) nextCall = 0;
-    if (ctx.now() >= nextCall) {
-      await finishExpired(ctx);
-      const { state } = await maybeCall(ctx);
-      if (!activeKeys(state, ctx.now()).length) { ctx.log('alarm loop: nothing left to call about'); return; }
-      nextCall = (state.alarm.last || 0) + CALL_GAP;
-    }
+    await processUpdates(ctx);
+    await finishExpired(ctx);
+    const { state } = await maybeCall(ctx);
+    if (!activeKeys(state, ctx.now()).length) { ctx.log('alarm loop: nothing left to call about'); return; }
     await sleep(pollMs);
   }
   ctx.log('alarm loop: time limit');
@@ -371,7 +430,7 @@ async function main() {
   const cfg = readConfig();
   if (!cfg.token || !cfg.chatIds.length) throw new Error('TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing');
   const ctx = buildContext(cfg);
-  await loop({ ...ctx, api: { ...ctx.api, dispatch: null } });
+  await loop({ ...ctx, api: { ...ctx.api, dispatch: null, openUrl: null } });
 }
 
 if (require.main === module) {
@@ -382,7 +441,7 @@ if (require.main === module) {
 }
 
 module.exports = {
-  handlePosts, processUpdates, maybeCall, finishExpired, maybeDispatch, prefill, tick, loop,
-  formKey, seal, unseal, isStopText, isActive, activeKeys,
-  CALL_GAP, MAX_CALLS, WINDOW,
+  handlePosts, processUpdates, maybeCall, finishExpired, maybeDispatch, prefill, openPlain, tick, loop,
+  formKey, seal, unseal, isStopText, isActive, activeKeys, safeFormUrl,
+  CALL_GAP, RETRY_GAP, MAX_CALLS, WINDOW, POLL_MS,
 };
