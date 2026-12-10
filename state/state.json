@@ -477,9 +477,10 @@
   "a26134f3902dad9e": {
    "t": 1796901861,
    "u": "SeST6IS9Ts2wow4C0TBvEw1A_3Vwy_Du7049koQWkb1SVoz-Xvwl23H10TPWEuyR27AnFvRomWm9fTVSwyaF",
-   "cc": 1796901861,
-   "by": "pc-1a257342"
+   "card": 1796901864
   }
  },
- "alarm": {}
+ "alarm": {
+  "rem": 1796901864
+ }
 }
