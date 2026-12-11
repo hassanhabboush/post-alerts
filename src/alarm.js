@@ -207,12 +207,12 @@ async function maybeCall({ cfg, db, tg, now, api, log }) {
     const remind = t0 - (a.rem || 0) >= REMIND_GAP;
     if (!call && !remind) return false;
     const newest = keys.sort((x, y) => s.forms[y].t - s.forms[x].t)[0];
-    due = { fk: newest, call, remind, since: t0 - s.forms[newest].t, first: false };
+    due = { fk: newest, call, remind, since: t0 - s.forms[newest].t, n: 0 };
     if (call) {
       a.last = t0;
       a.retry = 0;
       for (const k of keys) s.forms[k].calls = (s.forms[k].calls || 0) + 1;
-      due.first = s.forms[newest].calls === 1;
+      due.n = s.forms[newest].calls;
     }
     if (remind) a.rem = t0;
     return true;
@@ -223,18 +223,28 @@ async function maybeCall({ cfg, db, tg, now, api, log }) {
     due.call ? api.placeCalls({ users: cfg.callUsers, text: CALL_TEXT, log }) : null,
     due.remind ? tg.send(msg.reminder(due.since / 60), { buttons: [ackRow(due.fk)] }).catch((e) => log(`reminder not sent: ${e.message}`)) : null,
   ]);
-  if (due.call) {
-    const list = results || [];
-    if (list.length && list.every((r) => !r.ok) && list.some((r) => r.transient)) {
+  if (due.call && results && results.length) {
+    const rang = results.some((r) => r.ok);
+    const skipped = !rang && results.some((r) => r.transient);
+    // Why the phone is silent, told once per link: something only the family can fix, or the
+    // free service stayed busy for three attempts in a row.
+    const cause = rang ? null : results.find((r) => r.needsChat) || results.find((r) => r.unauthorized)
+      || (skipped && due.n >= 3 ? { busy: true } : null);
+    let warn = false;
+    await store.update(db, (s) => {
+      const f = s.forms[due.fk];
+      warn = false;
+      let changed = false;
       // Skipped by the service: the next attempt comes after RETRY_GAP instead of CALL_GAP.
-      await store.update(db, (s) => {
-        if (s.alarm.last !== t0) return false;
-        s.alarm.retry = 1;
-        return true;
-      });
+      if (skipped && s.alarm.last === t0) { s.alarm.retry = 1; changed = true; }
+      if (f && rang && !f.rang) { f.rang = t0; changed = true; }
+      if (f && cause && !f.rang && !f.cw) { f.cw = t0; warn = true; changed = true; }
+      return changed;
+    });
+    if (warn) {
+      const text = cause.needsChat ? msg.callsNeedChat(cause.bot) : cause.unauthorized ? msg.callsNotAuthorized() : msg.callsBusy();
+      await tg.send(text).catch(() => {});
     }
-    // Tell the family once per link if the calls cannot ring (CallMeBot not authorized).
-    if (due.first && list.some((r) => r.unauthorized)) await tg.send(msg.callsNotAuthorized()).catch(() => {});
   }
   return { called: due.call, state };
 }

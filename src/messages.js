@@ -148,10 +148,13 @@ const alarmStopped = () => '✅ تمام، وقفت الاتصالات والت�
 const alarmTimeout = (url, minutes) => `⏹ وقفت الاتصالات بعد ${duration(minutes)}. إذا لسا ما سجلت، الرابط:\n${esc(url)}`;
 const formClosed = () => '🔒 الفورم انسكّر ووقف يستقبل تسجيلات، فوقفت الاتصالات.';
 const callsNotAuthorized = () => '📵 الاتصالات ما بترن لأنه CallMeBot مش مفعّل لحسابك. افتح https://api2.callmebot.com/txt/auth.php ووافق، أو ابعت /start لـ @CallMeBot_txtbot، وخلي إعدادات تيليجرام ← الخصوصية ← المكالمات: الكل.';
+const callsNeedChat = (bot) => `📵 الاتصال ما رن: CallMeBot بطلب تبعت رسالة وحدة (مثلاً «مرحبا») للحساب اللي بيتصل فيك ${esc(bot || '@CallMeBot_API8')} عشان يقدر يتصل. بعدها بيرن عادي.`;
+const callsBusy = () => '📵 الاتصالات مش راضية ترن هلأ: خدمة CallMeBot المجانية مزحومة. بضل أحاول، بس انتبه لرسائل التذكير هون.';
 const googleLogin = () => '⚠️ ما قدرت أعبّي الفورم لأنه حساب جوجل مش مسجّل دخول في كروم البوت على الجهاز. شغّل pc\\google-login.ps1 وسجل دخول. لحد ما تعمل هيك، الرابط العادي بيفتح على كروم وبطاقة البيانات بتضل توصلك.';
 
 module.exports = {
   esc, trunc, fmtTime, duration, countPosts, gazaClock, nowSec,
   postMessage, welcome, downAlert, recovered, gapWarning, dailyReport,
-  formCard, prefillMessage, reminder, alarmStopped, alarmTimeout, formClosed, googleLogin, callsNotAuthorized,
+  formCard, prefillMessage, reminder, alarmStopped, alarmTimeout, formClosed, googleLogin,
+  callsNotAuthorized, callsNeedChat, callsBusy,
 };

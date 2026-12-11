@@ -85,6 +85,7 @@ class GitHubStore {
     Object.assign(this, { repo, token, file, branch, runner, committer });
   }
 
+  /** @returns {Promise<{status: number, ok: boolean, data: any}>} the body is read inside the retry loop too */
   async request(method, body) {
     const url = `https://api.github.com/repos/${this.repo}/contents/${this.file}${method === 'GET' ? `?ref=${encodeURIComponent(this.branch)}` : ''}`;
     for (let attempt = 1; ; attempt++) {
@@ -102,7 +103,10 @@ class GitHubStore {
           signal: AbortSignal.timeout(25000),
         });
         if (res.status >= 500 && attempt < 4) { await sleep(1500 * attempt); continue; }
-        return res;
+        const text = await res.text(); // a slow connection can fail here as well: retried below
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (_) { /* not JSON */ }
+        return { status: res.status, ok: res.ok, data };
       } catch (e) {
         if (attempt >= 4) throw new Error(`GitHub API unreachable (${e.name})`);
         await sleep(1500 * attempt);
@@ -113,8 +117,8 @@ class GitHubStore {
   async load() {
     const res = await this.request('GET');
     if (res.status === 404) return { state: normalize(null), version: null };
-    if (!res.ok) throw new Error(`state read failed: HTTP ${res.status}`);
-    const j = await res.json();
+    if (!res.ok || !res.data) throw new Error(`state read failed: HTTP ${res.status}`);
+    const j = res.data;
     return { state: normalize(JSON.parse(Buffer.from(j.content, 'base64').toString('utf8'))), version: j.sha };
   }
 
@@ -128,8 +132,8 @@ class GitHubStore {
     });
     // 409: file changed since we read it. 422 without sha: someone created it first.
     if (res.status === 409 || (res.status === 422 && !version)) throw new ConflictError();
-    if (!res.ok) throw new Error(`state write failed: HTTP ${res.status}`);
-    return (await res.json()).content.sha;
+    if (!res.ok || !res.data) throw new Error(`state write failed: HTTP ${res.status}`);
+    return res.data.content.sha;
   }
 }
 

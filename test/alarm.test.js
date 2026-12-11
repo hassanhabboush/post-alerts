@@ -115,16 +115,19 @@ test('family size as a choice, and the wife phone question is left to the family
   assert.deepEqual(r.missing.map((m) => m.title), ['رقم جوال الزوجة']);
 });
 
-test('CallMeBot replies: busy is retried, not authorized is reported', () => {
+test('CallMeBot replies (real texts): busy is retried, things only the family can fix are reported', () => {
   const { visibleText, readReply } = require('../src/callmebot');
   const page = '<html><script>gtag("config"); var error = null;</script><p>Checking Authorization for @x... Authorization for user @x is not received. Warning! User not authorized.</p></html>';
   assert.equal(visibleText(page), 'Checking Authorization for @x... Authorization for user @x is not received. Warning! User not authorized.');
-  assert.deepEqual(readReply(200, visibleText(page)), { ok: false, unauthorized: true, transient: false });
-  assert.deepEqual(readReply(200, 'Autorization OK ... Starting Telegram Audio Call. Error: FLOOD - Too many users making calls at this time. This call was skipped.'),
-    { ok: false, unauthorized: false, transient: true });
-  assert.deepEqual(readReply(200, 'Autorization OK User:@x ... Starting Telegram Audio Call. Checking if line is busy... Script started! Call ended.'),
-    { ok: false, unauthorized: false, transient: true }, 'a busy line is retried');
-  assert.deepEqual(readReply(200, 'Autorization OK User:@x Starting Telegram Audio Call. Script started! End.'), { ok: true, unauthorized: false, transient: false });
+  const pick = (r) => ({ ok: r.ok, unauthorized: r.unauthorized, needsChat: r.needsChat, transient: r.transient });
+  assert.deepEqual(pick(readReply(200, visibleText(page))), { ok: false, unauthorized: true, needsChat: false, transient: false });
+  const flood = 'Checking Authorization for @x... Using bot: @CallMeBot_API8 Autorization OK User:@x Text to speech:نص Converting mp3 file. Starting Telegram Audio Call. Checking if line is busy... Script started! Script ended before Timeout. Error: FLOOD - Too many users making calls at this time. This call was skipped. If the issue persist, please contact support@callmebot.com End.-';
+  assert.deepEqual(pick(readReply(200, flood)), { ok: false, unauthorized: false, needsChat: false, transient: true });
+  const chat = 'Using bot: @CallMeBot_API8 Autorization OK User:@x Starting Telegram Audio Call. Checking if line is busy... Error: please send a message to @CallMeBot_API8 to start a conversation. Then, it will be able to call you normally using the API If the problem persist, please contact @callmebot_com to move your account manually. End.-';
+  assert.deepEqual(pick(readReply(200, chat)), { ok: false, unauthorized: false, needsChat: true, transient: false });
+  assert.equal(readReply(200, chat).bot, '@CallMeBot_API8');
+  const rang = 'Using bot: @CallMeBot_API8 Autorization OK User:@x Starting Telegram Audio Call. Checking if line is busy... Script started! Call answered. End.-';
+  assert.deepEqual(pick(readReply(200, rang)), { ok: true, unauthorized: false, needsChat: false, transient: false }, '"Checking if line is busy" is printed on every call');
 });
 
 // ---------- the flow ----------
@@ -366,4 +369,25 @@ test('calls that cannot ring (CallMeBot not authorized) are reported once per li
   for (const s of [50, 100, 150]) { at(5, s); await pc.tick(); }
   assert.equal(pc.calls.length, 4, 'it keeps trying: authorizing later makes the next call ring');
   assert.equal(pc.sent.filter((m) => /CallMeBot مش مفعّل/.test(m.text)).length, 1);
+});
+
+test('silent phone: the family is told why, once per link (busy service after 3 tries, or a first message needed)', async () => {
+  const db = setup();
+  const tl = [post(1, -60)];
+  const pc = runner('pc', { db, timeline: () => tl, callResult: () => ({ transient: true }) });
+  await pc.run();
+  at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
+  for (let s = 15; s <= 90; s += 15) { at(5, s); await pc.tick(); }
+  assert.ok(pc.calls.length >= 4, 'busy: retried every 15 s');
+  assert.equal(pc.sent.filter((m) => /مزحومة/.test(m.text)).length, 1);
+
+  const db2 = setup();
+  const tl2 = [post(1, -60)];
+  const pc2 = runner('pc', { db: db2, timeline: () => tl2, callResult: () => ({ needsChat: true, bot: '@CallMeBot_API8' }) });
+  await pc2.run();
+  at(5); tl2.push(post(2, 4, LINK_POST)); await pc2.run();
+  for (const s of [50, 100]) { at(5, s); await pc2.tick(); }
+  const told = pc2.sent.filter((m) => /رسالة وحدة/.test(m.text));
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /@CallMeBot_API8/);
 });
