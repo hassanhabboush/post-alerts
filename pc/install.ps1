@@ -39,7 +39,7 @@ $cfg = [pscustomobject]@{
   GhPath           = $gh
 }
 # Keep the settings added by configure.ps1.
-foreach ($name in 'FamilyData', 'CallUsers', 'ChromeProfile') {
+foreach ($name in 'FamilyData', 'CallUsers', 'ChromeProfile', 'NtfyTopic') {
   if ($old -and $old.PSObject.Properties[$name]) { $cfg | Add-Member -NotePropertyName $name -NotePropertyValue $old.$name }
 }
 $cfg | Export-Clixml -Path $cfgPath

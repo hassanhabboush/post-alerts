@@ -55,6 +55,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FAMILY_DATA: ${{ secrets.FAMILY_DATA }}
           CALL_USERS: ${{ secrets.CALL_USERS }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           STATE_FILE: /tmp/state.json
         run: node src/monitor.js

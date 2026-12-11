@@ -20,6 +20,7 @@ const alarm = require('./alarm');
 const forms = require('./forms');
 const { loadFamily } = require('./family');
 const { placeCalls } = require('./callmebot');
+const { createNtfy } = require('./ntfy');
 
 const CLAIM_TTL = 10 * 60;       // seconds
 const FULL_EVERY = 60 * 60;      // PC: full view at least hourly (catches edits of older posts)
@@ -38,6 +39,8 @@ function readConfig(env = process.env) {
   return {
     family,
     callUsers: list(env.CALL_USERS),           // Telegram usernames CallMeBot may call
+    ntfyTopic: env.NTFY_TOPIC || null,         // secret ntfy topic for loud phone alerts
+    pcSound: env.PC_SOUND === '1',             // PC: alarm sound from the speakers
     googleProfile,                             // PC: the bot's Chrome profile, signed in to Google (reads forms)
     formsChannel: env.FORMS_BROWSER || 'chrome',
     formsSecret: env.TELEGRAM_BOT_TOKEN || null, // encrypts form links in the public state
@@ -356,6 +359,14 @@ async function dispatchAlarm(cfg) {
   }
 }
 
+/** PC: one Windows alarm sound (about 10 s), in the background. */
+function playAlarm() {
+  const wav = path.join(process.env.WINDIR || 'C:\\Windows', 'Media', 'Alarm01.wav');
+  if (!fs.existsSync(wav)) return;
+  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object Media.SoundPlayer '${wav}').PlaySync()`],
+    { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
 /** The shared pieces every entry point needs (monitor.js and alarm.js). */
 function buildContext(cfg) {
   const db = cfg.dryRun || !cfg.stateRepo
@@ -367,7 +378,11 @@ function buildContext(cfg) {
       committer: cfg.committerEmail ? { name: 'post-alerts', email: cfg.committerEmail } : null,
     });
   const tg = createTelegram({ token: cfg.token, chatIds: cfg.chatIds, dryRun: cfg.dryRun });
+  const phone = cfg.ntfyTopic && !cfg.dryRun ? createNtfy({ topic: cfg.ntfyTopic, log }) : null;
   const api = {
+    phoneAlert: phone ? phone.push : null,
+    phoneAcks: phone ? phone.acks : null,
+    alarmSound: cfg.pcSound && !cfg.dryRun && process.platform === 'win32' ? playAlarm : null,
     placeCalls: cfg.dryRun ? async () => { log('[dry-run] call skipped'); return []; } : placeCalls,
     dispatch: !cfg.dryRun && cfg.stateRepo && cfg.githubToken ? () => dispatchAlarm(cfg) : null,
     resolveForm: forms.resolveForm,

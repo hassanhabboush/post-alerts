@@ -121,6 +121,9 @@ test('CallMeBot replies (real texts): busy is retried, things only the family ca
   assert.equal(visibleText(page), 'Checking Authorization for @x... Authorization for user @x is not received. Warning! User not authorized.');
   const pick = (r) => ({ ok: r.ok, unauthorized: r.unauthorized, needsChat: r.needsChat, transient: r.transient });
   assert.deepEqual(pick(readReply(200, visibleText(page))), { ok: false, unauthorized: true, needsChat: false, transient: false });
+  // Its rules, from its own replies during the test of 2026-12-11:
+  assert.ok(readReply(503, 'Oops! Too many requests... You have called to the API to often. Please review your script/code/app.').limited);
+  assert.ok(readReply(200, 'ERROR: Two calls to the same user (@x) within 65 seconds is not allowed. This is to prevent the bot to overload the resources and colapse.').limited);
   const flood = 'Checking Authorization for @x... Using bot: @CallMeBot_API8 Autorization OK User:@x Text to speech:نص Converting mp3 file. Starting Telegram Audio Call. Checking if line is busy... Script started! Script ended before Timeout. Error: FLOOD - Too many users making calls at this time. This call was skipped. If the issue persist, please contact support@callmebot.com End.-';
   assert.deepEqual(pick(readReply(200, flood)), { ok: false, unauthorized: false, needsChat: false, transient: true });
   const chat = 'Using bot: @CallMeBot_API8 Autorization OK User:@x Starting Telegram Audio Call. Checking if line is busy... Error: please send a message to @CallMeBot_API8 to start a conversation. Then, it will be able to call you normally using the API If the problem persist, please contact @callmebot_com to move your account manually. End.-';
@@ -147,8 +150,11 @@ function setup() {
   return new store.FileStore(file);
 }
 
-function runner(name, { db, timeline, full = true, form = null, callResult = () => ({ ok: true }), chrome = false }) {
+function runner(name, { db, timeline, full = true, form = null, callResult = () => ({ ok: true }), chrome = false, phone = false, sound = false }) {
   const sent = [];
+  const pushes = [];
+  const phoneAcks = [];
+  const sounds = [];
   const calls = [];
   const inbox = [];
   const opened = [];
@@ -180,12 +186,15 @@ function runner(name, { db, timeline, full = true, form = null, callResult = () 
     resolveForm: async () => ({ id: 'X', base: 'https://docs.google.com/forms/d/e/X', viewUrl: 'https://docs.google.com/forms/d/e/X/viewform' }),
     readForm: async () => form(),
     openUrl: chrome ? (url) => opened.push(url) : null,
+    phoneAlert: phone ? async (m) => { pushes.push({ at: clock.t, ...m }); return true; } : null,
+    phoneAcks: phone ? async (since) => phoneAcks.filter((x) => x >= since) : null,
+    alarmSound: sound ? () => sounds.push(clock.t) : null,
   };
   const local = { data: {}, get(k) { return this.data[k]; }, set(k, v) { this.data[k] = v; } };
   const now = () => clock.t;
   const ctx = { cfg, db, tg, api, now, log: () => {} };
   return {
-    sent, calls, inbox, opened, events, ctx,
+    sent, calls, inbox, opened, events, ctx, pushes, phoneAcks, sounds,
     run: async () => { await runCheck({ cfg, db, tg, fb, local, now, alarmCtx: ctx }); await alarm.tick(ctx); },
     tick: () => alarm.tick(ctx),
   };
@@ -208,7 +217,7 @@ test('a new post goes out before the slow full view', async () => {
   assert.equal(pc.calls.length, 1, 'and the first call is placed before the full view too');
 });
 
-test('a new link: one card, a call right away, then back to back (~50 s) until ✅', async () => {
+test('a new link: one card, a call right away, then one per 70 s (CallMeBot rule) until ✅', async () => {
   const db = setup();
   const tl = [post(1, -60)];
   const pc = runner('pc', { db, timeline: () => tl });
@@ -230,38 +239,59 @@ test('a new link: one card, a call right away, then back to back (~50 s) until �
   const raw = fs.readFileSync(db.file, 'utf8');
   assert.ok(!raw.includes('AbC123') && !raw.includes('9000000'), 'no link or ID number in the public state');
 
-  at(5, 30); // too soon
+  at(6); // 60 s: CallMeBot refuses two calls within 65 s
   await Promise.all([pc.tick(), gh.tick()]);
   assert.equal([...pc.calls, ...gh.calls].length, 1);
+  assert.equal(reminders([...pc.sent, ...gh.sent]).length, 1, 'reminders every 30 s meanwhile');
 
-  at(5, 50); // two runners at the same moment: still one call
+  at(6, 10); // two runners at the same moment: still one call
   await Promise.all([pc.tick(), gh.tick()]);
   assert.equal([...pc.calls, ...gh.calls].length, 2);
-  assert.equal(reminders([...pc.sent, ...gh.sent]).length, 1);
 
-  at(6);
+  at(6, 20);
   gh.inbox.push({ type: 'button', data: `ack:${formKeyOf(card)}`, id: 'q1' });
   await gh.tick();
   assert.ok(gh.sent.some((m) => /وقفت الاتصالات/.test(m.text)));
-  for (const m of [7, 9, 30, 60]) { at(m); await Promise.all([pc.tick(), gh.tick()]); }
+  for (const m of [8, 9, 30, 60]) { at(m); await Promise.all([pc.tick(), gh.tick()]); }
   assert.equal([...pc.calls, ...gh.calls].length, 2, 'no calls after ✅');
 });
 
-test('the call service is busy: tried again after 15 seconds instead of 50', async () => {
+test('CallMeBot says "too many requests": the next call waits 150 s instead of 70', async () => {
   const db = setup();
   const tl = [post(1, -60)];
-  const pc = runner('pc', { db, timeline: () => tl, callResult: (n) => (n === 1 ? { transient: true } : { ok: true }) });
+  const pc = runner('pc', { db, timeline: () => tl, callResult: (n) => (n === 1 ? { limited: true } : { ok: true }) });
   await pc.run();
   at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
   assert.equal(pc.calls.length, 1);
-  at(5, 10); await pc.tick();
-  assert.equal(pc.calls.length, 1);
-  at(5, 15); await pc.tick();
-  assert.equal(pc.calls.length, 2, 'retried after 15 s');
-  at(5, 45); await pc.tick();
-  assert.equal(pc.calls.length, 2, 'that one rang: the next waits the full gap');
-  at(5, 65); await pc.tick();
+  for (const s of [70, 140]) { at(5, s); await pc.tick(); }
+  assert.equal(pc.calls.length, 1, 'slowed down');
+  at(5, 150); await pc.tick();
+  assert.equal(pc.calls.length, 2);
+  at(5, 200); await pc.tick();
+  assert.equal(pc.calls.length, 2, 'that one rang: back to the 70 s gap');
+  at(5, 220); await pc.tick();
   assert.equal(pc.calls.length, 3);
+});
+
+test('phone alert (ntfy): with the card, then every 30 s, no personal data, its ✅ stops everything', async () => {
+  const db = setup();
+  const tl = [post(1, -60)];
+  const pc = runner('pc', { db, timeline: () => tl, phone: true, sound: true });
+  await pc.run();
+  pc.phoneAcks.push(T + 60); // a press from an older alert must not stop the new link
+  at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
+  assert.equal(pc.pushes.length, 1, 'right away');
+  assert.equal(pc.pushes[0].click, 'https://forms.gle/AbC123');
+  assert.ok(!JSON.stringify(pc.pushes).match(/9000000|ناصر|سعاد/), 'no names or ID numbers go to the phone alert server');
+  assert.equal(pc.sounds.length, 1, 'PC alarm sound');
+  at(5, 30); await pc.tick();
+  assert.equal(pc.pushes.length, 2);
+  pc.phoneAcks.push(T + 5 * 60 + 40);
+  at(5, 45); await pc.tick();
+  assert.ok(pc.sent.some((m) => /وقفت الاتصالات/.test(m.text)));
+  const n = { pushes: pc.pushes.length, calls: pc.calls.length, sounds: pc.sounds.length };
+  for (const s of [80, 120, 300]) { at(5, s); await pc.tick(); }
+  assert.deepEqual({ pushes: pc.pushes.length, calls: pc.calls.length, sounds: pc.sounds.length }, n, 'all quiet after ✅');
 });
 
 test('replying "سجلت" stops the calls too; nobody answering stops after 10 minutes', async () => {
@@ -279,7 +309,7 @@ test('replying "سجلت" stops the calls too; nobody answering stops after 10 m
   at(20); tl.push(post(3, 19, 'رابط تاني forms.gle/Other9')); await pc.run();
   for (let s = 5; s <= 20 * 60; s += 5) { at(20, s); await pc.tick(); }
   const made = pc.calls.length - before;
-  assert.ok(made >= 11 && made <= 13, `about one call every 50 s for 10 minutes (${made})`);
+  assert.ok(made >= 8 && made <= 10, `about one call every 70 s for 10 minutes (${made})`);
   assert.equal(pc.sent.filter((m) => /وقفت الاتصالات بعد/.test(m.text)).length, 1, 'one closing message');
   const n = pc.calls.length;
   at(60); await pc.tick();
@@ -366,7 +396,7 @@ test('calls that cannot ring (CallMeBot not authorized) are reported once per li
   const pc = runner('pc', { db, timeline: () => tl, callResult: () => ({ unauthorized: true }) });
   await pc.run();
   at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
-  for (const s of [50, 100, 150]) { at(5, s); await pc.tick(); }
+  for (const s of [70, 140, 210]) { at(5, s); await pc.tick(); }
   assert.equal(pc.calls.length, 4, 'it keeps trying: authorizing later makes the next call ring');
   assert.equal(pc.sent.filter((m) => /CallMeBot مش مفعّل/.test(m.text)).length, 1);
 });
@@ -377,8 +407,8 @@ test('silent phone: the family is told why, once per link (busy service after 3 
   const pc = runner('pc', { db, timeline: () => tl, callResult: () => ({ transient: true }) });
   await pc.run();
   at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
-  for (let s = 15; s <= 90; s += 15) { at(5, s); await pc.tick(); }
-  assert.ok(pc.calls.length >= 4, 'busy: retried every 15 s');
+  for (let s = 10; s <= 150; s += 10) { at(5, s); await pc.tick(); }
+  assert.equal(pc.calls.length, 3, 'busy (FLOOD): tried again every 70 s');
   assert.equal(pc.sent.filter((m) => /مزحومة/.test(m.text)).length, 1);
 
   const db2 = setup();
@@ -386,7 +416,7 @@ test('silent phone: the family is told why, once per link (busy service after 3 
   const pc2 = runner('pc', { db: db2, timeline: () => tl2, callResult: () => ({ needsChat: true, bot: '@CallMeBot_API8' }) });
   await pc2.run();
   at(5); tl2.push(post(2, 4, LINK_POST)); await pc2.run();
-  for (const s of [50, 100]) { at(5, s); await pc2.tick(); }
+  for (const s of [70, 140]) { at(5, s); await pc2.tick(); }
   const told = pc2.sent.filter((m) => /رسالة وحدة/.test(m.text));
   assert.equal(told.length, 1);
   assert.match(told[0].text, /@CallMeBot_API8/);

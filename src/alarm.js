@@ -2,9 +2,10 @@
 // Registration links (Google Forms). Registration often closes within minutes, so everything here
 // is built for speed. The moment a post with a link appears:
 //   1. a card: the link + the family's data (tap to copy) + a "✅ سجلت" button;
-//   2. a phone call (CallMeBot) right away, then back to back (~every 50 s, 15 s when the service
-//      is busy) with a Telegram reminder, until someone presses ✅ (or writes "سجلت"), the form
-//      closes, or 10 minutes pass;
+//   2. right away and until someone presses ✅ (Telegram, the phone alert, or writes "سجلت"), the
+//      form closes, or 10 minutes pass: a loud phone alert (ntfy) and a Telegram reminder every
+//      30 s, a call (CallMeBot) as often as the service allows (one per 70 s), and on the PC an
+//      alarm sound;
 //   3. on the PC: the form is read with the bot's signed-in Chrome profile, a pre-filled link is
 //      sent, and the link opens by itself in the family's own Chrome.
 // Nothing is ever submitted: the family reviews the form and presses Submit themselves.
@@ -19,9 +20,10 @@ const msg = require('./messages');
 const forms = require('./forms');
 
 const CLAIM_TTL = 10 * 60;
-const CALL_GAP = 50;              // seconds: a Telegram call rings ~45 s, the next one follows
-const RETRY_GAP = 15;             // the call service was busy: try again soon
-const REMIND_GAP = 50;            // Telegram reminders, alongside the calls
+const CALL_GAP = 70;              // CallMeBot: "Two calls to the same user within 65 seconds is not allowed"
+const LIMIT_GAP = 150;            // CallMeBot said "too many requests": slow down
+const REMIND_GAP = 30;            // Telegram reminder + loud phone alert (ntfy)
+const SOUND_MS = 12000;           // PC alarm sound
 const WINDOW = 10 * 60;           // calls stop 10 minutes after the link appeared
 const MAX_CALLS = 30;             // attempts, a safety limit
 const LINK_AGE = 3 * 86400;       // links in posts up to 3 days old are watched (edits add links)
@@ -161,11 +163,17 @@ function isStopText(text) {
   return /^(سجلت|سجلنا|سجلتها|سجلناها|تم|تمام|خلص|خلصت|خلصنا|وقف|اوقف|بكفي|كفي|stop|done|ok)(\s|$)/.test(forms.norm(text));
 }
 
-/** Reads button presses and replies; stops the calls for the forms the family dealt with. */
-async function processUpdates({ db, tg, now, log }) {
-  let updates;
-  try { updates = await tg.readUpdates(); } catch (e) { log(`updates not read: ${e.message}`); return 0; }
-  if (!updates.length) return 0;
+/** Reads ✅ presses (Telegram and the phone alert) and replies; stops the alarm for those forms. */
+async function processUpdates({ db, tg, now, log, api = {}, state = null }) {
+  let updates = [];
+  try { updates = await tg.readUpdates(); } catch (e) { log(`updates not read: ${e.message}`); }
+  // "✅ سجلت" on the phone alert: only presses made after a link appeared count for it.
+  let phoneAcks = [];
+  if (api.phoneAcks) {
+    const live = Object.values((state || (await db.load()).state).forms || {}).filter((f) => !f.q && !f.ack && !f.end);
+    if (live.length) phoneAcks = await api.phoneAcks(Math.min(...live.map((f) => f.t)));
+  }
+  if (!updates.length && !phoneAcks.length) return 0;
   const t0 = now();
   const keys = new Set();
   const presses = [];
@@ -174,13 +182,15 @@ async function processUpdates({ db, tg, now, log }) {
     if (u.type === 'button' && /^ack:[0-9a-f]+$/.test(u.data || '')) { keys.add(u.data.slice(4)); presses.push(u.id); }
     else if (u.type === 'text' && isStopText(u.text)) all = true;
   }
-  if (!keys.size && !all) return 0;
+  if (!keys.size && !all && !phoneAcks.length) return 0;
   let stopped = 0;
   await store.update(db, (s) => {
     stopped = 0;
     for (const [fk, f] of Object.entries(s.forms)) {
       if (f.q || f.ack) continue;
-      if (keys.has(fk) || (all && !f.end && t0 - f.t < WINDOW)) { f.ack = t0; f.ackBy = 'family'; stopped++; }
+      const open = !f.end && t0 - f.t < WINDOW;
+      const byPhone = open && phoneAcks.some((at) => at >= f.t);
+      if (keys.has(fk) || (all && open) || byPhone) { f.ack = t0; f.ackBy = byPhone ? 'phone' : 'family'; stopped++; }
     }
     return stopped > 0;
   });
@@ -203,29 +213,39 @@ async function maybeCall({ cfg, db, tg, now, api, log }) {
     const keys = activeKeys(s, t0);
     if (!keys.length) return false;
     const a = s.alarm;
-    const call = t0 - (a.last || 0) >= (a.retry ? RETRY_GAP : CALL_GAP);
+    const call = cfg.callUsers.length > 0 && t0 >= (a.next || (a.last || 0) + CALL_GAP);
     const remind = t0 - (a.rem || 0) >= REMIND_GAP;
-    if (!call && !remind) return false;
+    const push = !!api.phoneAlert && t0 - (a.push || 0) >= REMIND_GAP; // the first one goes out with the card
+    if (!call && !remind && !push) return false;
     const newest = keys.sort((x, y) => s.forms[y].t - s.forms[x].t)[0];
-    due = { fk: newest, call, remind, since: t0 - s.forms[newest].t, n: 0 };
+    due = { fk: newest, call, remind, push, since: t0 - s.forms[newest].t, n: 0, u: s.forms[newest].u };
     if (call) {
       a.last = t0;
-      a.retry = 0;
+      a.next = t0 + CALL_GAP;
       for (const k of keys) s.forms[k].calls = (s.forms[k].calls || 0) + 1;
       due.n = s.forms[newest].calls;
     }
     if (remind) a.rem = t0;
+    if (push) a.push = t0;
     return true;
   });
   if (!due) return { called: false, state };
 
+  const url = due.push ? unseal(cfg.formsSecret, due.u) : null;
   const [results] = await Promise.all([
     due.call ? api.placeCalls({ users: cfg.callUsers, text: CALL_TEXT, log }) : null,
     due.remind ? tg.send(msg.reminder(due.since / 60), { buttons: [ackRow(due.fk)] }).catch((e) => log(`reminder not sent: ${e.message}`)) : null,
+    due.push ? api.phoneAlert({
+      title: '🚨 رابط تسجيل مساعدات!',
+      message: `نزل من ${msg.duration(due.since / 60)}. سجّل بسرعة، الرابط بيسكّر خلال دقايق. لما تخلص اضغط ✅ سجلت.`,
+      click: safeFormUrl(url) ? url : undefined,
+      actions: safeFormUrl(url) ? [{ action: 'view', label: '📝 افتح الفورم', url }] : [],
+    }) : null,
   ]);
   if (due.call && results && results.length) {
     const rang = results.some((r) => r.ok);
-    const skipped = !rang && results.some((r) => r.transient);
+    const limited = !rang && results.some((r) => r.limited);
+    const skipped = !rang && (limited || results.some((r) => r.transient));
     // Why the phone is silent, told once per link: something only the family can fix, or the
     // free service stayed busy for three attempts in a row.
     const cause = rang ? null : results.find((r) => r.needsChat) || results.find((r) => r.unauthorized)
@@ -235,8 +255,8 @@ async function maybeCall({ cfg, db, tg, now, api, log }) {
       const f = s.forms[due.fk];
       warn = false;
       let changed = false;
-      // Skipped by the service: the next attempt comes after RETRY_GAP instead of CALL_GAP.
-      if (skipped && s.alarm.last === t0) { s.alarm.retry = 1; changed = true; }
+      // The service asked to slow down: the next attempt waits longer.
+      if (limited && s.alarm.last === t0) { s.alarm.next = t0 + LIMIT_GAP; changed = true; }
       if (f && rang && !f.rang) { f.rang = t0; changed = true; }
       if (f && cause && !f.rang && !f.cw) { f.cw = t0; warn = true; changed = true; }
       return changed;
@@ -397,6 +417,8 @@ async function openPlain({ cfg, db, now, api, log }) {
 
 // ---------- one pass, and the alarm loop ----------
 
+let lastSound = 0;
+
 /**
  * Everything that must happen on every pass, even when Facebook could not be read.
  * @returns {Promise<boolean>} true while a link is ringing (the caller then polls every few seconds)
@@ -410,8 +432,13 @@ async function tick(ctx) {
   const fillable = ctx.cfg.prefill && list.some((f) => !f.q && !f.ack && f.card && !['ok', 'closed', 'error'].includes(f.pf) && t0 - f.t < PREFILL_AGE);
   if (!live && !fillable) return false;
   if (live) {
-    await processUpdates(ctx);
+    await processUpdates({ ...ctx, state });
     await finishExpired(ctx);
+    // PC: an alarm sound from the speakers, for whoever is at home (stops with ✅ like the rest).
+    if (ctx.api.alarmSound && Date.now() - lastSound >= SOUND_MS) {
+      const { state: now2 } = await ctx.db.load();
+      if (activeKeys(now2, ctx.now()).length) { lastSound = Date.now(); ctx.api.alarmSound(); }
+    }
   }
   // Calling and reading the form at the same time: neither waits for the other.
   await Promise.all([
@@ -440,7 +467,7 @@ async function main() {
   const cfg = readConfig();
   if (!cfg.token || !cfg.chatIds.length) throw new Error('TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing');
   const ctx = buildContext(cfg);
-  await loop({ ...ctx, api: { ...ctx.api, dispatch: null, openUrl: null } });
+  await loop({ ...ctx, api: { ...ctx.api, dispatch: null, openUrl: null, alarmSound: null } });
 }
 
 if (require.main === module) {
@@ -453,5 +480,5 @@ if (require.main === module) {
 module.exports = {
   handlePosts, processUpdates, maybeCall, finishExpired, maybeDispatch, prefill, openPlain, tick, loop,
   formKey, seal, unseal, isStopText, isActive, activeKeys, safeFormUrl,
-  CALL_GAP, RETRY_GAP, MAX_CALLS, WINDOW, POLL_MS,
+  CALL_GAP, LIMIT_GAP, REMIND_GAP, MAX_CALLS, WINDOW, POLL_MS,
 };

@@ -11,8 +11,10 @@
 param(
   [string]$FamilyFile,
   [string]$CallUsers,
-  [string]$ChromeProfile
+  [string]$ChromeProfile,
+  [string]$NtfyTopic   # secret ntfy topic for loud phone alerts (from the NTFY_TOPIC env var if empty)
 )
+if (-not $NtfyTopic) { $NtfyTopic = $env:PA_NTFY_TOPIC }
 $ErrorActionPreference = 'Stop'
 
 $path = Join-Path $env:LOCALAPPDATA 'post-alerts\config.xml'
@@ -25,6 +27,9 @@ if ($FamilyFile) {
 }
 if ($CallUsers) {
   $cfg | Add-Member -NotePropertyName CallUsers -NotePropertyValue (ConvertTo-SecureString $CallUsers -AsPlainText -Force) -Force
+}
+if ($NtfyTopic) {
+  $cfg | Add-Member -NotePropertyName NtfyTopic -NotePropertyValue (ConvertTo-SecureString $NtfyTopic -AsPlainText -Force) -Force
 }
 if ($ChromeProfile) {
   $cfg | Add-Member -NotePropertyName ChromeProfile -NotePropertyValue $ChromeProfile -Force

@@ -37,5 +37,6 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CALL_USERS: ${{ secrets.CALL_USERS }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           FAMILY_DATA: ${{ secrets.FAMILY_DATA }}
         run: node src/alarm.js
