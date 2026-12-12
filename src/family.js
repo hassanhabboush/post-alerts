@@ -1,6 +1,7 @@
 'use strict';
-// The family's registration data. Comes from the FAMILY_DATA secret (GitHub) or the DPAPI config (PC).
-// Never logged, never written to the repo.
+// The families' registration data. Comes from the FAMILY_DATA secret (GitHub) or the DPAPI config (PC):
+// one family as a JSON object, or several as a JSON array (each gets its own card section, its own
+// pre-filled form and its own Chrome tab). Never logged, never written to the repo.
 
 function normDate(s) {
   if (!s) return null;
@@ -22,20 +23,37 @@ function person(p) {
   };
 }
 
-function loadFamily(json) {
-  if (!json) return null;
-  let raw;
-  try { raw = typeof json === 'string' ? JSON.parse(json) : json; } catch (_) { return null; }
+function oneFamily(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const husband = person(raw.husband);
+  const wife = person(raw.wife);
+  if (!husband && !wife) return null;
+  const head = husband || wife;
   return {
-    husband: person(raw.husband),
-    wife: person(raw.wife),
+    label: raw.label ? String(raw.label) : `عائلة ${nameParts(head.name)[0]}`,
+    husband,
+    wife,
     areas: Array.isArray(raw.areas) ? raw.areas.map(String) : [],
     receivedBefore: raw.receivedBefore || 'لا',
+    maritalStatus: raw.maritalStatus || (husband && wife ? 'متزوج' : null),
     phone: raw.phone ? String(raw.phone).replace(/[^\d+]/g, '') : null,
     email: raw.email || null,
     familySize: raw.familySize ? String(raw.familySize) : null,
+    chromeProfile: raw.chromeProfile ? String(raw.chromeProfile) : null, // PC: its own Chrome profile, if any
   };
 }
+
+/** Every family in FAMILY_DATA (an object, or an array of them). */
+function loadFamilies(json) {
+  if (!json) return [];
+  let raw;
+  try { raw = typeof json === 'string' ? JSON.parse(json) : json; } catch (_) { return []; }
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw.families) ? raw.families : [raw];
+  return list.map(oneFamily).filter(Boolean);
+}
+
+/** The first family (older callers). */
+const loadFamily = (json) => loadFamilies(json)[0] || null;
 
 /**
  * Splits a full name into its parts, keeping compound names together:
@@ -54,6 +72,15 @@ function nameParts(name) {
   return out;
 }
 
+/** Palestinian ID numbers: 9 digits with a check digit (weights 1,2,1,2...; digit sum divisible by 10). */
+function idValid(id) {
+  const d = String(id || '');
+  if (!/^\d{9}$/.test(d)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) { const x = Number(d[i]) * (i % 2 ? 2 : 1); sum += x > 9 ? x - 9 : x; }
+  return sum % 10 === 0;
+}
+
 const dmy = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : null);
 
 function age(iso, nowMs = Date.now()) {
@@ -64,4 +91,4 @@ function age(iso, nowMs = Date.now()) {
   return a;
 }
 
-module.exports = { loadFamily, normDate, nameParts, dmy, age };
+module.exports = { loadFamily, loadFamilies, normDate, nameParts, dmy, age, idValid };

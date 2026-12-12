@@ -8,7 +8,7 @@ const path = require('node:path');
 const store = require('../src/store');
 const forms = require('../src/forms');
 const alarm = require('../src/alarm');
-const { loadFamily, nameParts } = require('../src/family');
+const { loadFamily, loadFamilies, nameParts } = require('../src/family');
 const { runCheck } = require('../src/monitor');
 
 // Fictional people: the repo is public.
@@ -19,6 +19,11 @@ const FAMILY_RAW = {
   receivedBefore: 'لا',
 };
 const FAMILY = loadFamily(FAMILY_RAW);
+const FAMILY2_RAW = {
+  husband: { name: 'خالد عمر يوسف سالم', id: '900000003', dob: '09/01/1998' },
+  wife: { name: 'ليلى محمود سالم ناصر', id: '900000004', dob: '01/10/2004' },
+  areas: ['غزة'], familySize: 4, phone: '0590000001',
+};
 
 // ---------- forms ----------
 
@@ -115,6 +120,29 @@ test('family size as a choice, and the wife phone question is left to the family
   assert.deepEqual(r.missing.map((m) => m.title), ['رقم جوال الزوجة']);
 });
 
+test('several families: one object or a list; each answers the form with its own data', () => {
+  assert.equal(loadFamilies(JSON.stringify(FAMILY_RAW)).length, 1, 'the old single-family format still works');
+  const fams = loadFamilies(JSON.stringify([FAMILY_RAW, FAMILY2_RAW]));
+  assert.equal(fams.length, 2);
+  assert.deepEqual(fams.map((f) => f.label), ['عائلة محمود', 'عائلة خالد']);
+  assert.equal(fams[1].maritalStatus, 'متزوج', 'husband and wife: married');
+  assert.equal(loadFamilies('[{"areas":[]}]').length, 0, 'an entry without people is ignored');
+  const { idValid } = require('../src/family');
+  assert.ok(idValid('123456782') && !idValid('123456789') && !idValid('12345678'), 'ID check digit');
+
+  const form = forms.parseFormHtml(formHtml([
+    q(1, 'اسم رب الأسرة رباعي', 0),
+    q(2, 'رقم الهوية', 0),
+    q(3, 'الحالة الاجتماعية', 2, { options: ['أعزب/عزباء', 'متزوج/ة', 'أرمل/ة', 'مطلق/ة'] }),
+    q(4, 'عدد أفراد الأسرة', 0),
+    q(5, 'المحافظة', 2, { options: ['شمال غزة', 'غزة', 'الوسطى'] }),
+    q(6, 'رقم الجوال', 0),
+  ]));
+  const a = fams.map((f) => forms.answerForm(form, f).answers.map((x) => x.value));
+  assert.deepEqual(a[1], ['خالد عمر يوسف سالم', '900000003', 'متزوج/ة', '4', 'غزة', '0590000001']);
+  assert.equal(a[0][1], '900000001');
+});
+
 test('CallMeBot replies (real texts): busy is retried, things only the family can fix are reported', () => {
   const { visibleText, readReply } = require('../src/callmebot');
   const page = '<html><script>gtag("config"); var error = null;</script><p>Checking Authorization for @x... Authorization for user @x is not received. Warning! User not authorized.</p></html>';
@@ -153,7 +181,8 @@ function setup() {
   return new store.FileStore(file);
 }
 
-function runner(name, { db, timeline, full = true, form = null, callResult = () => ({ ok: true }), chrome = false, phone = false, sound = false, callDelay = null }) {
+function runner(name, { db, timeline, full = true, form = null, callResult = () => ({ ok: true }), chrome = false, phone = false, sound = false, callDelay = null, families = null }) {
+  const tabs = [];
   const sent = [];
   const pushes = [];
   const phoneAcks = [];
@@ -165,7 +194,7 @@ function runner(name, { db, timeline, full = true, form = null, callResult = () 
   const cfg = {
     runner: name, runId: `${name}-${Math.random()}`, profileUrl: 'https://fb.example/p',
     fullView: full, alerts: !full, alertAfterMin: 15, reportHour: 99, maxScrolls: 25,
-    formsSecret: 'bot-token', family: FAMILY, callUsers: ['@someone'],
+    formsSecret: 'bot-token', family: FAMILY, ...(families ? { families } : {}), callUsers: ['@someone'],
     prefill: !!form, googleProfile: form ? 'x' : null, formsChannel: 'chrome',
   };
   const tg = {
@@ -189,7 +218,7 @@ function runner(name, { db, timeline, full = true, form = null, callResult = () 
     dispatch: async () => true,
     resolveForm: async () => ({ id: 'X', base: 'https://docs.google.com/forms/d/e/X', viewUrl: 'https://docs.google.com/forms/d/e/X/viewform' }),
     readForm: async () => form(),
-    openUrl: chrome ? (url) => opened.push(url) : null,
+    openUrl: chrome ? (url, profile = null) => { opened.push(url); tabs.push({ url, profile }); } : null,
     phoneAlert: phone ? async (m) => { pushes.push({ at: clock.t, ...m }); return true; } : null,
     phoneAcks: phone ? async (since) => phoneAcks.filter((x) => x >= since) : null,
     alarmSound: sound ? () => sounds.push(clock.t) : null,
@@ -198,7 +227,7 @@ function runner(name, { db, timeline, full = true, form = null, callResult = () 
   const now = () => clock.t;
   const ctx = { cfg, db, tg, api, now, log: () => {} };
   return {
-    sent, calls, inbox, opened, events, ctx, pushes, phoneAcks, sounds,
+    sent, calls, inbox, opened, tabs, events, ctx, pushes, phoneAcks, sounds,
     run: async () => { await runCheck({ cfg, db, tg, fb, local, now, alarmCtx: ctx }); await alarm.tick(ctx); },
     tick: () => alarm.tick(ctx),
   };
@@ -392,6 +421,37 @@ test('PC: a pre-filled link is sent and opened in Chrome once; the form is re-ch
   assert.equal(reads, 2, 're-checked: is it still open?');
   assert.equal(pc.sent.filter((m) => /الفورم معبّى/.test(m.text)).length, 1, 'not sent twice');
   assert.equal(pc.opened.length, 1, 'not opened twice');
+});
+
+test('two families: both in the card, a pre-filled form and a Chrome tab for each', async () => {
+  const db = setup();
+  const tl = [post(1, -60)];
+  const pc = runner('pc', {
+    db, timeline: () => tl, chrome: true,
+    families: [FAMILY, loadFamily({ ...FAMILY2_RAW, chromeProfile: 'Profile 2' })],
+    form: () => ({ status: 'ok', form: { ...forms.parseFormHtml(SAMPLE), base: 'https://docs.google.com/forms/d/e/X' } }),
+  });
+  await pc.run();
+  at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
+  const card = cards(pc.sent)[0];
+  assert.match(card.text, /عائلة محمود[\s\S]*900000001[\s\S]*عائلة خالد[\s\S]*900000003/);
+  const pre = pc.sent.filter((m) => /الفورم معبّى/.test(m.text));
+  assert.equal(pre.length, 2, 'one pre-filled form per family');
+  assert.match(pre[0].text, /عائلة محمود/);
+  assert.match(pre[1].text, /عائلة خالد/);
+  assert.ok(pre[0].buttons[0][0].url.includes('entry.20=900000001'));
+  assert.ok(pre[1].buttons[0][0].url.includes('entry.20=900000003'));
+  assert.deepEqual(pc.tabs.map((o) => o.profile), [null, 'Profile 2'], 'two tabs, each in its family\'s profile');
+  assert.ok(pc.tabs[1].url.includes('entry.20=900000003'));
+});
+
+test('two families without a pre-filled form: the plain link opens once per family', async () => {
+  const db = setup();
+  const tl = [post(1, -60)];
+  const pc = runner('pc', { db, timeline: () => tl, chrome: true, families: [FAMILY, loadFamily(FAMILY2_RAW)], form: () => ({ status: 'error' }) });
+  await pc.run();
+  at(5); tl.push(post(2, 4, LINK_POST)); await pc.run();
+  assert.deepEqual(pc.opened, ['https://forms.gle/AbC123', 'https://forms.gle/AbC123']);
 });
 
 test('PC: without a Google sign-in the plain link opens in Chrome; a closed form stops the calls', async () => {

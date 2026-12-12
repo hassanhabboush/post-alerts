@@ -47,7 +47,8 @@ async function placeCalls({ users, text, lang = 'ar-XA-Standard-B', log = () => 
       + `&text=${encodeURIComponent(text.slice(0, 250))}&lang=${encodeURIComponent(lang)}&rpt=3&cc=missed`;
     const t0 = Date.now();
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(45000) });
+      // It answers after 20-40 s (it waits for the line); a timeout here would count a placed call as failed.
+      const res = await fetch(url, { signal: AbortSignal.timeout(65000) });
       const body = visibleText(await res.text());
       const r = readReply(res.status, body);
       const what = r.ok ? 'placed' : r.unauthorized ? 'not authorized'

@@ -18,7 +18,7 @@ const store = require('./store');
 const msg = require('./messages');
 const alarm = require('./alarm');
 const forms = require('./forms');
-const { loadFamily } = require('./family');
+const { loadFamilies } = require('./family');
 const { placeCalls } = require('./callmebot');
 const { createNtfy } = require('./ntfy');
 
@@ -34,10 +34,12 @@ const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boole
 
 function readConfig(env = process.env) {
   const runner = env.RUNNER || 'local';
-  const family = loadFamily(env.FAMILY_DATA);
+  const families = loadFamilies(env.FAMILY_DATA);
+  const family = families[0] || null;
   const googleProfile = env.GOOGLE_PROFILE || null;
   return {
     family,
+    families,                                  // each: its own card section, pre-filled form and Chrome tab
     callUsers: list(env.CALL_USERS),           // Telegram usernames CallMeBot may call
     ntfyTopic: env.NTFY_TOPIC || null,         // secret ntfy topic for loud phone alerts
     pcSound: env.PC_SOUND === '1',             // PC: alarm sound from the speakers
@@ -388,8 +390,9 @@ function buildContext(cfg) {
     resolveForm: forms.resolveForm,
     readForm: forms.readForm,
     // PC: a new tab in the family's own Chrome profile (no shell; alarm.js only passes form links).
+    // A family may have its own profile (a form that takes one answer per Google account).
     openUrl: !cfg.dryRun && cfg.chromePath && cfg.chromeProfile
-      ? (url) => spawn(cfg.chromePath, [`--profile-directory=${cfg.chromeProfile}`, url], { detached: true, stdio: 'ignore' }).unref()
+      ? (url, profile) => spawn(cfg.chromePath, [`--profile-directory=${profile || cfg.chromeProfile}`, url], { detached: true, stdio: 'ignore' }).unref()
       : null,
   };
   return { cfg, db, tg, api, log, now: msg.nowSec };

@@ -1,5 +1,6 @@
 'use strict';
 // Telegram message texts (Arabic, Palestinian dialect). HTML parse mode: only <b> and <a>.
+const { idValid } = require('./family');
 
 const TZ = 'Asia/Gaza';
 const IMPORTANT = /رابط|روابط|تسجيل|سجل|استمار|فورم|كوبون|كابون|توزيع|\bform|\blink/i;
@@ -105,29 +106,37 @@ const code = (v) => `<code>${esc(v)}</code>`;
 
 function personLines(icon, label, p) {
   if (!p) return [];
-  const extra = [p.id && `🪪 ${code(p.id)}`, p.dob && `🎂 ${code(`${p.dob.slice(8, 10)}/${p.dob.slice(5, 7)}/${p.dob.slice(0, 4)}`)}`].filter(Boolean);
+  const extra = [p.id && `🪪 ${code(p.id)}${idValid(p.id) ? '' : ' ⚠️ رقم التحقق مش مزبوط، تأكد من الرقم'}`, p.dob && `🎂 ${code(`${p.dob.slice(8, 10)}/${p.dob.slice(5, 7)}/${p.dob.slice(0, 4)}`)}`].filter(Boolean);
   return [`${icon} ${label}: ${code(p.name)}`, ...(extra.length ? [extra.join(' · ')] : [])];
 }
 
-/** Sent the moment a registration link appears: the link + the family data, each value tap-to-copy. */
-function formCard(url, postLine, fam) {
+/**
+ * Sent the moment a registration link appears: the link + each family's data, every value tap-to-copy.
+ * @param fams one family or a list of them
+ */
+function formCard(url, postLine, fams) {
+  const list = (Array.isArray(fams) ? fams : [fams]).filter(Boolean);
   const lines = ['🚨 <b>رابط تسجيل جديد!</b>'];
   if (postLine) lines.push(esc(trunc(postLine, 140)));
   lines.push(esc(url));
-  if (fam) {
-    lines.push('', '<b>بياناتك للنسخ</b> (اضغط على أي قيمة بتنسخ):');
+  for (const fam of list) {
+    const head = list.length > 1 ? `👪 <b>${esc(fam.label)}</b>` : '<b>بياناتك</b>';
+    lines.push('', `${head} (اضغط على أي قيمة بتنسخ):`);
     lines.push(...personLines('👨', 'الزوج', fam.husband), ...personLines('👩', 'الزوجة', fam.wife));
     if (fam.phone) lines.push(`📞 ${code(fam.phone)}`);
     if (fam.familySize) lines.push(`👪 عدد الأفراد: ${code(fam.familySize)}`);
-    if (fam.areas.length) lines.push(`📍 المنطقة: اختار الموجود من ${fam.areas.map(esc).join(' / ')}`);
+    if (fam.areas.length) lines.push(`📍 المنطقة: ${fam.areas.length > 1 ? `اختار الموجود من ${fam.areas.map(esc).join(' / ')}` : esc(fam.areas[0])}`);
+    if (fam.maritalStatus) lines.push(`💍 الحالة: ${esc(fam.maritalStatus)}`);
     lines.push(`❔ استلمت سابقاً: ${esc(fam.receivedBefore || 'لا')}`);
   }
-  lines.push('', 'إذا الجهاز شغال: الرابط بيفتح لحاله على كروم، والرابط المعبّى بيوصلك خلال ثواني. لما تخلص اضغط ✅ عشان توقف الاتصالات.');
+  const times = list.length === 2 ? 'مرتين' : `${list.length} مرات`;
+  const tabs = list.length > 1 ? `بيفتح على كروم ${times} (فورم لكل عائلة)، وكل رابط معبّى بيوصلك لحاله خلال ثواني` : 'بيفتح لحاله على كروم، والرابط المعبّى بيوصلك خلال ثواني';
+  lines.push('', `إذا الجهاز شغال: الرابط ${tabs}. لما تخلص اضغط ✅ عشان توقف الاتصالات.`);
   return lines.join('\n');
 }
 
-function prefillMessage(title, result) {
-  const lines = ['📝 <b>الفورم معبّى وجاهز</b>'];
+function prefillMessage(title, result, label = null) {
+  const lines = [`📝 <b>الفورم معبّى وجاهز${label ? `: ${esc(label)}` : ''}</b>`];
   if (title) lines.push(`<b>${esc(trunc(title, 120))}</b>`);
   if (result.filled.length) lines.push('', `✅ عبّيت: ${result.filled.map(esc).join('، ')}`);
   if (result.areaNote) lines.push(`📍 ${esc(result.areaNote)}`);

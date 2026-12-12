@@ -130,6 +130,7 @@ function detectRole(q) {
 }
 
 function detectKind(q) {
+  if (has(q, ['الحاله الاجتماعيه', 'الوضع الاجتماعي', 'الحاله الزوجيه', 'marital'])) return 'marital';
   if (has(q, ['استلم', 'استلمت', 'استلمتم', 'استفدت', 'استفاد', 'حصلت', 'تلقيت', 'سبق', 'سابقا', 'سابق'])) return 'received';
   if (has(q, ['هويه', 'الهويه', 'هويته', 'هويتك', 'الرقم الوطني', 'id', 'identity'])) return 'id';
   if (has(q, ['ميلاد', 'الميلاد', 'مواليد', 'الولاده', 'birth'])) return 'dob';
@@ -212,7 +213,16 @@ function answerForm(form, fam, nowMs = Date.now()) {
     let value = null;
     let label = null;
 
-    if (kind === 'received') {
+    if (kind === 'marital') {
+      if (fam.maritalStatus) {
+        const want = norm(fam.maritalStatus); // "متزوج" also matches "متزوج/ة" and "متزوجة"
+        value = choice(f)
+          ? f.options.find((o) => norm(o) === want) || f.options.find((o) => norm(o).startsWith(want))
+            || (want === 'متزوج' ? f.options.find((o) => /^married/.test(norm(o))) : null)
+          : fam.maritalStatus;
+        if (value) label = `الحالة الاجتماعية: ${value}`;
+      }
+    } else if (kind === 'received') {
       const want = fam.receivedBefore || 'لا';
       value = choice(f) ? (norm(want) === 'لا' ? chooseNo(f.options) : f.options.find((o) => norm(o) === norm(want))) : want;
       label = `استلمت سابقاً: ${value || want}`;

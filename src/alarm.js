@@ -76,6 +76,8 @@ const activeKeys = (s, now) => Object.keys(s.forms || {}).filter((k) => isActive
 const ackRow = (fk) => [{ text: '✅ سجلت', callback_data: `ack:${fk}` }];
 const linkRow = (text, url) => [{ text, url }];
 const safeFormUrl = (u) => /^https:\/\/(docs\.google\.com\/forms\/|forms\.gle\/)/i.test(String(u || ''));
+/** Every family to register (each gets its own pre-filled form and Chrome tab). */
+const familiesOf = (cfg) => (cfg.families && cfg.families.length ? cfg.families : cfg.family ? [cfg.family] : []);
 
 function firstLine(text) {
   return String(text || '').split('\n').map((l) => l.trim()).find((l) => l && !/https?:\/\/|forms\.gle/i.test(l)) || '';
@@ -127,7 +129,7 @@ async function handlePosts({ cfg, db, tg, posts, edited = new Set(), now, log })
     if (!url) { broken.add(fk); continue; }
     const hit = found.get(fk);
     try {
-      await tg.send(msg.formCard(url, hit ? firstLine(hit.post.text) : '', cfg.family), {
+      await tg.send(msg.formCard(url, hit ? firstLine(hit.post.text) : '', familiesOf(cfg)), {
         buttons: [linkRow('📝 افتح رابط التسجيل', url), ackRow(fk)],
       });
       sent.add(fk);
@@ -320,9 +322,9 @@ async function maybeDispatch({ db, now, api, log }) {
 
 // ---------- 4. pre-filled link and Chrome (PC) ----------
 
-function openOnPc(api, url, log) {
+function openOnPc(api, url, log, profile = null) {
   if (!api.openUrl || !safeFormUrl(url)) return;
-  try { api.openUrl(url); log('form opened in Chrome'); } catch (e) { log(`could not open Chrome: ${e.message}`); }
+  try { api.openUrl(url, profile); log('form opened in Chrome'); } catch (e) { log(`could not open Chrome: ${e.message}`); }
 }
 
 async function prefill({ cfg, db, tg, now, api, log }) {
@@ -374,8 +376,13 @@ async function prefill({ cfg, db, tg, now, api, log }) {
         return true;
       });
     } else if (fill) {
-      const result = forms.answerForm(r.form, cfg.family, at * 1000);
-      const link = forms.prefillUrl(r.form, result.answers);
+      // One pre-filled form per family, each in its own Chrome tab and its own message.
+      const fams = familiesOf(cfg);
+      const many = fams.length > 1;
+      const made = fams.map((fam) => {
+        const result = forms.answerForm(r.form, fam, at * 1000);
+        return { fam, result, link: forms.prefillUrl(r.form, result.answers) };
+      });
       let mine = false;
       let open = false;
       await store.update(db, (s) => {
@@ -389,20 +396,26 @@ async function prefill({ cfg, db, tg, now, api, log }) {
         return true;
       });
       if (!mine) continue;
-      if (open) openOnPc(api, link, log);
-      try {
-        await tg.send(msg.prefillMessage(r.form.title, result), {
-          buttons: [linkRow('📝 افتح الرابط المعبّى', link), ...(isActive(f, at) ? [ackRow(fk)] : [])],
-        });
-        log(`pre-filled link sent: ${result.answers.length} answered, ${result.missing.filter((m) => m.required).length} required left`);
-      } catch (e) {
-        log(`pre-filled link not sent: ${e.message}`);
-        await store.update(db, (s) => {
-          const x = s.forms[fk];
-          if (!x || x.pf !== 'ok') return false;
-          delete x.pf; x.pft = (x.pft || 0) + 1;
-          return true;
-        });
+      if (open) for (const m of made) openOnPc(api, m.link, log, m.fam.chromeProfile);
+      let sentAny = false;
+      for (const m of made) {
+        try {
+          await tg.send(msg.prefillMessage(r.form.title, m.result, many ? m.fam.label : null), {
+            buttons: [linkRow(many ? `📝 افتح فورم ${m.fam.label}` : '📝 افتح الرابط المعبّى', m.link), ...(isActive(f, at) ? [ackRow(fk)] : [])],
+          });
+          sentAny = true;
+          log(`pre-filled link sent: ${m.result.answers.length} answered, ${m.result.missing.filter((x) => x.required).length} required left`);
+        } catch (e) {
+          log(`pre-filled link not sent: ${e.message}`);
+          if (sentAny) continue;
+          await store.update(db, (s) => {
+            const x = s.forms[fk];
+            if (!x || x.pf !== 'ok') return false;
+            delete x.pf; x.pft = (x.pft || 0) + 1;
+            return true;
+          });
+          break;
+        }
       }
     } else {
       await store.update(db, (s) => { const x = s.forms[fk]; if (!x) return false; x.chk = at; return true; });
@@ -426,7 +439,12 @@ async function openPlain({ cfg, db, now, api, log }) {
     }
     return opened.length > 0;
   });
-  for (const u of opened) openOnPc(api, unseal(cfg.formsSecret, u), log);
+  // One tab per family, so each family has its own form to fill.
+  const fams = familiesOf(cfg);
+  for (const u of opened) {
+    const url = unseal(cfg.formsSecret, u);
+    for (const fam of fams.length ? fams : [{}]) openOnPc(api, url, log, fam.chromeProfile || null);
+  }
 }
 
 // ---------- one pass, and the alarm loop ----------
