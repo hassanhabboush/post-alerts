@@ -25,15 +25,18 @@ function readReply(status, body) {
   const bot = (text.match(/Using bot:\s*(@\w+)/i) || [])[1] || null;
   const unauthorized = /not authori|authorization .* not received/i.test(text);
   const needsChat = !unauthorized && /conversation|move your account/i.test(text);
+  // "Result: Line is busy (call queued). The call has been queued. You will get the call in 10-20
+  // seconds": the call is on its way, so this counts as placed.
+  const queued = /call queued|has been queued|will get the call/i.test(text);
   // "Too many requests... called the API too often" (HTTP 503) and "Two calls to the same user
   // within 65 seconds is not allowed": slow down.
-  const limited = !unauthorized && !needsChat
+  const limited = !unauthorized && !needsChat && !queued
     && (status === 503 || status === 429 || /too many requests|to+ often|within \d+ seconds/i.test(text));
   // "FLOOD - Too many users making calls at this time. This call was skipped."
-  const transient = !unauthorized && !needsChat && !limited
+  const transient = !unauthorized && !needsChat && !limited && !queued
     && (status >= 500 || /flood|skipped|line is busy|try again/i.test(text));
   const ok = status === 200 && !unauthorized && !needsChat && !limited && !transient && !/error|denied|blocked|invalid/i.test(text);
-  return { ok, unauthorized, needsChat, limited, transient, bot };
+  return { ok, unauthorized, needsChat, limited, transient, queued, bot };
 }
 
 /** @returns {Promise<{ok, unauthorized, needsChat, transient, bot}[]>} one result per user */

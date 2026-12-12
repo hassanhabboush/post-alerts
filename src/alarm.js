@@ -204,36 +204,27 @@ async function processUpdates({ db, tg, now, log, api = {}, state = null }) {
 
 // ---------- 3. calls ----------
 
-/** Places the next call / reminder when due. The state decides who calls, so calls never overlap. */
-async function maybeCall({ cfg, db, tg, now, api, log }) {
+/** Telegram reminder and loud phone alert every 30 s. The state decides who sends, so none doubles. */
+async function maybeRemind({ cfg, db, tg, now, api, log }) {
   const t0 = now();
   let due = null;
-  const { state } = await store.update(db, (s) => {
+  await store.update(db, (s) => {
     due = null;
     const keys = activeKeys(s, t0);
     if (!keys.length) return false;
     const a = s.alarm;
-    const call = cfg.callUsers.length > 0 && t0 >= (a.next || (a.last || 0) + CALL_GAP);
     const remind = t0 - (a.rem || 0) >= REMIND_GAP;
     const push = !!api.phoneAlert && t0 - (a.push || 0) >= REMIND_GAP; // the first one goes out with the card
-    if (!call && !remind && !push) return false;
+    if (!remind && !push) return false;
     const newest = keys.sort((x, y) => s.forms[y].t - s.forms[x].t)[0];
-    due = { fk: newest, call, remind, push, since: t0 - s.forms[newest].t, n: 0, u: s.forms[newest].u };
-    if (call) {
-      a.last = t0;
-      a.next = t0 + CALL_GAP;
-      for (const k of keys) s.forms[k].calls = (s.forms[k].calls || 0) + 1;
-      due.n = s.forms[newest].calls;
-    }
+    due = { fk: newest, remind, push, since: t0 - s.forms[newest].t, u: s.forms[newest].u };
     if (remind) a.rem = t0;
     if (push) a.push = t0;
     return true;
   });
-  if (!due) return { called: false, state };
-
+  if (!due) return;
   const url = due.push ? unseal(cfg.formsSecret, due.u) : null;
-  const [results] = await Promise.all([
-    due.call ? api.placeCalls({ users: cfg.callUsers, text: CALL_TEXT, log }) : null,
+  await Promise.all([
     due.remind ? tg.send(msg.reminder(due.since / 60), { buttons: [ackRow(due.fk)] }).catch((e) => log(`reminder not sent: ${e.message}`)) : null,
     due.push ? api.phoneAlert({
       title: '🚨 رابط تسجيل مساعدات!',
@@ -242,7 +233,30 @@ async function maybeCall({ cfg, db, tg, now, api, log }) {
       actions: safeFormUrl(url) ? [{ action: 'view', label: '📝 افتح الفورم', url }] : [],
     }) : null,
   ]);
-  if (due.call && results && results.length) {
+}
+
+/** Places the next call when due. The state decides who calls, so calls never overlap. */
+async function maybeCall({ cfg, db, tg, now, api, log }) {
+  const t0 = now();
+  let due = null;
+  const { state } = await store.update(db, (s) => {
+    due = null;
+    const keys = activeKeys(s, t0);
+    if (!keys.length) return false;
+    const a = s.alarm;
+    if (!(cfg.callUsers.length > 0 && t0 >= (a.next || (a.last || 0) + CALL_GAP))) return false;
+    const newest = keys.sort((x, y) => s.forms[y].t - s.forms[x].t)[0];
+    a.last = t0;
+    a.next = t0 + CALL_GAP;
+    for (const k of keys) s.forms[k].calls = (s.forms[k].calls || 0) + 1;
+    due = { fk: newest, n: s.forms[newest].calls };
+    return true;
+  });
+  if (!due) return { called: false, state };
+
+  // CallMeBot answers after 20-30 s (it waits for the line); the caller does not wait for it.
+  const results = await api.placeCalls({ users: cfg.callUsers, text: CALL_TEXT, log });
+  if (results && results.length) {
     const rang = results.some((r) => r.ok);
     const limited = !rang && results.some((r) => r.limited);
     const skipped = !rang && (limited || results.some((r) => r.transient));
@@ -266,7 +280,7 @@ async function maybeCall({ cfg, db, tg, now, api, log }) {
       await tg.send(text).catch(() => {});
     }
   }
-  return { called: due.call, state };
+  return { called: true, state };
 }
 
 /** Links nobody confirmed within the window: one last message, then silence. */
@@ -419,6 +433,48 @@ async function openPlain({ cfg, db, now, api, log }) {
 
 let lastSound = 0;
 
+// Slow work runs in the background: a call is answered after 20-30 s and reading a form can take
+// a minute, while ✅ presses, reminders, phone alerts and the PC sound must keep a 5-second pace.
+// Each runner (one cfg) runs at most one job of each kind; a pass waits for them only briefly.
+const JOB_WAIT_MS = 3000;
+const jobs = new WeakMap(); // cfg -> Map(name -> promise)
+
+function background(ctx, name, fn) {
+  if (!jobs.has(ctx.cfg)) jobs.set(ctx.cfg, new Map());
+  const mine = jobs.get(ctx.cfg);
+  if (!mine.has(name)) {
+    const p = Promise.resolve().then(fn)
+      .catch((e) => ctx.log(`${name}: ${e.message}`))
+      .finally(() => mine.delete(name));
+    mine.set(name, p);
+  }
+  return mine.get(name);
+}
+
+/** Waits a little for the given jobs: quick ones finish within the pass, slow ones carry on. */
+async function briefly(list) {
+  let timer;
+  await Promise.race([
+    Promise.all(list),
+    new Promise((r) => { timer = setTimeout(r, JOB_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+}
+
+/** Waits for this runner's background jobs (before reading the results or exiting). */
+function settle(ctx) {
+  const mine = jobs.get(ctx.cfg);
+  return mine ? Promise.all([...mine.values()]) : Promise.resolve();
+}
+
+/** Calls, reminders and phone alerts, each in the background. */
+function ring(ctx) {
+  return briefly([
+    background(ctx, 'call', () => maybeCall(ctx)),
+    background(ctx, 'remind', () => maybeRemind(ctx)),
+  ]);
+}
+
 /**
  * Everything that must happen on every pass, even when Facebook could not be read.
  * @returns {Promise<boolean>} true while a link is ringing (the caller then polls every few seconds)
@@ -440,11 +496,11 @@ async function tick(ctx) {
       if (activeKeys(now2, ctx.now()).length) { lastSound = Date.now(); ctx.api.alarmSound(); }
     }
   }
-  // Calling and reading the form at the same time: neither waits for the other.
+  // Calling, reminding and reading the form at the same time: none waits for another.
   await Promise.all([
-    live ? maybeCall(ctx) : null,
+    live ? ring(ctx) : null,
     live ? maybeDispatch(ctx) : null,
-    prefill(ctx).then(() => openPlain(ctx)),
+    briefly([background(ctx, 'form', () => prefill(ctx).then(() => openPlain(ctx)))]),
   ]);
   return live;
 }
@@ -455,10 +511,16 @@ async function loop(ctx, { maxMs = LOOP_MS, pollMs = POLL_MS } = {}) {
   while (Date.now() - start < maxMs) {
     await processUpdates(ctx);
     await finishExpired(ctx);
-    const { state } = await maybeCall(ctx);
-    if (!activeKeys(state, ctx.now()).length) { ctx.log('alarm loop: nothing left to call about'); return; }
+    await ring(ctx);
+    const { state } = await ctx.db.load();
+    if (!activeKeys(state, ctx.now()).length) {
+      await settle(ctx);
+      ctx.log('alarm loop: nothing left to call about');
+      return;
+    }
     await sleep(pollMs);
   }
+  await settle(ctx);
   ctx.log('alarm loop: time limit');
 }
 
@@ -478,7 +540,7 @@ if (require.main === module) {
 }
 
 module.exports = {
-  handlePosts, processUpdates, maybeCall, finishExpired, maybeDispatch, prefill, openPlain, tick, loop,
+  handlePosts, processUpdates, maybeCall, maybeRemind, finishExpired, maybeDispatch, prefill, openPlain, tick, loop, settle,
   formKey, seal, unseal, isStopText, isActive, activeKeys, safeFormUrl,
   CALL_GAP, LIMIT_GAP, REMIND_GAP, MAX_CALLS, WINDOW, POLL_MS,
 };

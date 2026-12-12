@@ -131,6 +131,9 @@ test('CallMeBot replies (real texts): busy is retried, things only the family ca
   assert.equal(readReply(200, chat).bot, '@CallMeBot_API8');
   const rang = 'Using bot: @CallMeBot_API8 Autorization OK User:@x Starting Telegram Audio Call. Checking if line is busy... Script started! Call answered. End.-';
   assert.deepEqual(pick(readReply(200, rang)), { ok: true, unauthorized: false, needsChat: false, transient: false }, '"Checking if line is busy" is printed on every call');
+  // The usual reply when it works (2026-12-12): the call is queued and rings 10-20 seconds later.
+  const queued = 'Checking Authorization for @x... Using bot: @CallMeBot_API8 Autorization OK User:@x Text to speech:نص Converting mp3 file. Starting Telegram Audio Call. Checking if line is busy... Result: Line is busy (call queued). The call has been queued. You will get the call in 10-20 seconds aprox. (id:1) End.-';
+  assert.deepEqual(pick(readReply(200, queued)), { ok: true, unauthorized: false, needsChat: false, transient: false }, 'a queued call is on its way');
 });
 
 // ---------- the flow ----------
@@ -150,7 +153,7 @@ function setup() {
   return new store.FileStore(file);
 }
 
-function runner(name, { db, timeline, full = true, form = null, callResult = () => ({ ok: true }), chrome = false, phone = false, sound = false }) {
+function runner(name, { db, timeline, full = true, form = null, callResult = () => ({ ok: true }), chrome = false, phone = false, sound = false, callDelay = null }) {
   const sent = [];
   const pushes = [];
   const phoneAcks = [];
@@ -180,6 +183,7 @@ function runner(name, { db, timeline, full = true, form = null, callResult = () 
   const api = {
     placeCalls: async ({ users }) => {
       calls.push({ at: clock.t, users });
+      if (callDelay) await callDelay(); // CallMeBot answers after 20-30 s
       return users.map(() => ({ ok: false, unauthorized: false, transient: false, ...callResult(calls.length) }));
     },
     dispatch: async () => true,
@@ -292,6 +296,34 @@ test('phone alert (ntfy): with the card, then every 30 s, no personal data, its 
   const n = { pushes: pc.pushes.length, calls: pc.calls.length, sounds: pc.sounds.length };
   for (const s of [80, 120, 300]) { at(5, s); await pc.tick(); }
   assert.deepEqual({ pushes: pc.pushes.length, calls: pc.calls.length, sounds: pc.sounds.length }, n, 'all quiet after ✅');
+});
+
+test('a call waiting for CallMeBot (20-30 s) does not hold up ✅, phone alerts or the next pass', async () => {
+  const db = setup();
+  const tl = [post(1, -60)];
+  let answer;
+  const pending = new Promise((r) => { answer = r; });
+  const pc = runner('pc', { db, timeline: () => tl, phone: true, callDelay: () => pending });
+  await pc.run();
+  at(5); tl.push(post(2, 4, LINK_POST));
+  let t = Date.now();
+  await pc.run();
+  assert.ok(Date.now() - t < 9000, 'the check goes on while the call is being placed');
+  assert.equal(pc.calls.length, 1);
+  assert.equal(pc.pushes.length, 1);
+  at(5, 30);
+  t = Date.now();
+  await pc.tick();
+  assert.ok(Date.now() - t < 5000, 'a pass stays short');
+  assert.equal(pc.pushes.length, 2, 'phone alert on time although the call has not been answered yet');
+  assert.equal(pc.calls.length, 1, 'no second call while the first is still being placed');
+  pc.phoneAcks.push(T + 5 * 60 + 35);
+  at(5, 40); await pc.tick();
+  assert.ok(pc.sent.some((m) => /وقفت الاتصالات/.test(m.text)), '✅ is read at once');
+  answer();
+  await alarm.settle(pc.ctx);
+  const { state } = await db.load();
+  assert.ok(Object.values(state.forms)[0].rang, 'the late answer is still recorded');
 });
 
 test('replying "سجلت" stops the calls too; nobody answering stops after 10 minutes', async () => {

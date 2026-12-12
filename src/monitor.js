@@ -436,6 +436,7 @@ async function main() {
     if (left <= 0 || (!live && nextCheck >= end)) break;
     await sleep(Math.max(0, Math.min(live ? alarm.POLL_MS : nextCheck - Date.now(), left)));
   }
+  await alarm.settle(ctx); // a call still waiting for CallMeBot's answer, or a form being read
   if (failed) process.exitCode = 1;
 }
 
