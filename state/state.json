@@ -1,7 +1,7 @@
 {
  "version": 2,
  "startedAt": 1796749941,
- "verifiedUpTo": 1797197506,
+ "verifiedUpTo": 1797234571,
  "posts": {
   "8bf7d8df01a4a5843428": {
    "t": 1796747553,
@@ -1255,7 +1255,7 @@
   }
  },
  "runners": {},
- "gapAlertAt": 1797107244,
+ "gapAlertAt": 1797234551,
  "lastReportDate": "2026-12-13",
  "formsSince": 1796834777,
  "forms": {
