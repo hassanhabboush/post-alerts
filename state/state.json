@@ -2214,7 +2214,12 @@
    "s": 1797623172
   }
  },
- "runners": {},
+ "runners": {
+  "github": {
+   "failingSince": 1797623525,
+   "failReason": "login_wall"
+  }
+ },
  "gapAlertAt": 1797543441,
  "lastReportDate": "2026-12-18",
  "formsSince": 1796834777,
