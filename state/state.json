@@ -1,7 +1,7 @@
 {
  "version": 2,
  "startedAt": 1796749941,
- "verifiedUpTo": 1797840208,
+ "verifiedUpTo": 1797860749,
  "posts": {
   "8bf7d8df01a4a5843428": {
    "t": 1796747553,
@@ -2897,7 +2897,7 @@
    "failReason": "login_wall"
   }
  },
- "gapAlertAt": 1797677832,
+ "gapAlertAt": 1797863232,
  "lastReportDate": "2026-12-21",
  "formsSince": 1796834777,
  "forms": {
