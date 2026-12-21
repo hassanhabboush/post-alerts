@@ -3084,7 +3084,10 @@
    "t": 1797887791,
    "u": "ylmQuEltk0UtcSEdVEKRiSzqTmi6m3qFWqyiLyd0S7mNNqeHvEmFV11ptdfrALwtf0Z4vbRJfzgiJd2zh2DW",
    "card": 1797887794,
-   "calls": 1
+   "calls": 1,
+   "pf": "ok",
+   "chk": 1797887822,
+   "op": 1797887822
   }
  },
  "alarm": {
