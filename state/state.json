@@ -3343,7 +3343,10 @@
    "t": 1798019538,
    "u": "Tfd7lBtIEqzEavWWNzVZQlepc0jIlRqUz9aUwXlI8V2B0bmLMabdGNxAAE-ZJ0XmZgZXrxkfhCTprbhjws94",
    "card": 1798019542,
-   "calls": 1
+   "calls": 1,
+   "pf": "ok",
+   "chk": 1798019557,
+   "op": 1798019557
   }
  },
  "alarm": {
