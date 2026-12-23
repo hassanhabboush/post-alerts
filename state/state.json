@@ -3220,7 +3220,8 @@
  "runners": {
   "github": {
    "failingSince": 1797979211,
-   "failReason": "login_wall"
+   "failReason": "login_wall",
+   "downAlertSent": true
   }
  },
  "gapAlertAt": 1797863232,
