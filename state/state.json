@@ -3985,6 +3985,12 @@
    "t": 1798371932,
    "h": "d69494eeb44d0382",
    "s": 1798372481
+  },
+  "12353c1b749c2704cf63": {
+   "t": 1798373347,
+   "h": "b64bc85bd05ee2d7",
+   "c": 1798373349,
+   "by": "pc-711f1003"
   }
  },
  "runners": {},
@@ -3992,18 +3998,6 @@
  "lastReportDate": "2026-12-27",
  "formsSince": 1796834777,
  "forms": {
-  "a3e593ce0ef224db": {
-   "t": 1797768411,
-   "u": "Sj1gij7BaTaRH7epr6QwUXV9FjsOEjZpV0Ka0vALY_6-mHTheR1q1a024uI4AIxDzF_E7ww8iEcKt48crzHS",
-   "card": 1797768420,
-   "calls": 2,
-   "rang": 1797768464,
-   "pf": "ok",
-   "chk": 1797768583,
-   "op": 1797768474,
-   "ack": 1797768606,
-   "ackBy": "family"
-  },
   "14d3c00903184b93": {
    "t": 1797887791,
    "u": "ylmQuEltk0UtcSEdVEKRiSzqTmi6m3qFWqyiLyd0S7mNNqeHvEmFV11ptdfrALwtf0Z4vbRJfzgiJd2zh2DW",
