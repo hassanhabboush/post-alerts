@@ -4456,7 +4456,10 @@
   "51ae898881ba4a85": {
    "t": 1798716259,
    "u": "psTERCncrjZ9cPXYyafXr4IYFC8fq3sX3Zf4z43el1K11LUvRU2elThJEYndpzZOxBftjuXPi7apGzcw3iCD",
-   "card": 1798716263
+   "card": 1798716263,
+   "pf": "ok",
+   "chk": 1798716275,
+   "op": 1798716275
   }
  },
  "alarm": {
