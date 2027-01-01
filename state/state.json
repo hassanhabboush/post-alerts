@@ -4469,7 +4469,9 @@
    "t": 1798813502,
    "u": "0psX7hldjG54SrRgMNJy_MQXd9YEpx0Xd8vXN2c24T0HsUMYd0lHh6Jr5FMUa6BzA9-YFKau5OMFHCN30hSl",
    "card": 1798813507,
-   "calls": 1
+   "calls": 1,
+   "ack": 1798813570,
+   "ackBy": "family"
   }
  },
  "alarm": {
