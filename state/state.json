@@ -3,16 +3,6 @@
  "startedAt": 1796749941,
  "verifiedUpTo": 1798824023,
  "posts": {
-  "44da0675775cac84d5d6": {
-   "t": 1797010610,
-   "h": "900cb018efac2316",
-   "s": 1797010635
-  },
-  "5de7bcd81f829a252cd5": {
-   "t": 1797010807,
-   "h": "e11a8f4edc88f4f7",
-   "s": 1797010813
-  },
   "d535ca7f99111795a32f": {
    "t": 1797014628,
    "h": "5875820fbab2850b",
@@ -4387,12 +4377,7 @@
    "s": 1798824114
   }
  },
- "runners": {
-  "github": {
-   "failingSince": 1798796291,
-   "failReason": "login_wall"
-  }
- },
+ "runners": {},
  "gapAlertAt": 1798743258,
  "lastReportDate": "2027-01-01",
  "formsSince": 1796834777,
